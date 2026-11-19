@@ -21,9 +21,9 @@ class DatabaseSeeder extends Seeder
 
         /* Comptes de démonstration (mot de passe : Password123) */
         $mdp = Hash::make('Password123');
-        $admin = User::create(['name' => 'Direction SUPDECO', 'email' => 'admin@supdeco.sn', 'password' => $mdp, 'role' => 'admin', 'service' => 'Direction']);
-        $gest = User::create(['name' => 'Ibrahima Sarr', 'email' => 'gestionnaire@supdeco.sn', 'password' => $mdp, 'role' => 'gestionnaire', 'service' => 'Service logistique']);
-        $awa = User::create(['name' => 'Awa Diop', 'email' => 'awa@supdeco.sn', 'password' => $mdp, 'role' => 'demandeur', 'service' => 'Licence 3 Génie Logiciel']);
+        $admin = User::create(['name' => 'Direction SUPDECO', 'email' => 'admin8202@gmail.com', 'password' => $mdp, 'role' => 'admin', 'service' => 'Direction']);
+        $gest = User::create(['name' => 'gestionnaire', 'email' => 'gestionnaire472@gmail.com', 'password' => $mdp, 'role' => 'gestionnaire', 'service' => 'Service logistique']);
+        $awa = User::create(['name' => 'demandeur', 'email' => 'demandeur64@gmail.com', 'password' => $mdp, 'role' => 'demandeur', 'service' => 'Licence 3 Génie Logiciel']);
         $moussa = User::create(['name' => 'Moussa Ndiaye', 'email' => 'moussa@supdeco.sn', 'password' => $mdp, 'role' => 'demandeur', 'service' => 'Licence 2 Réseaux']);
         $fatou = User::create(['name' => 'Fatou Sow', 'email' => 'fatou@supdeco.sn', 'password' => $mdp, 'role' => 'demandeur', 'service' => 'Club audiovisuel']);
 

@@ -6,6 +6,7 @@ use App\Models\Equipement;
 use App\Models\Parametre;
 use App\Models\Recommandation;
 use App\Models\Reservation;
+use App\Models\User;
 
 /**
  * « IA » d'aide à la décision : elle RECOMMANDE, le gestionnaire DÉCIDE (Recommendation_IA du diagramme).
@@ -19,6 +20,19 @@ class RecommendationService
         'ALTERNATIVE' => 'Proposer une alternative',
         'ATTENTION' => 'Vigilance',
     ];
+
+    /** Retard (en jours après la date de fin) à partir duquel le compte du demandeur est désactivé automatiquement. */
+    public const DELAI_DESACTIVATION_JOURS = 3;
+
+    /** L'IA décide de désactiver le compte : équipement toujours non rendu, délai dépassé, compte de demandeur encore actif. */
+    public function doitDesactiver(Reservation $r): bool
+    {
+        $d = $r->demandeur;
+
+        return $r->statut === Reservation::TERMINEE
+            && $d && $d->role === User::DEMANDEUR && $d->actif
+            && $r->date_fin->lte(now()->subDays(self::DELAI_DESACTIVATION_JOURS));
+    }
 
     /** Analyse pure (n'écrit rien) : type, contenu, alternative éventuelle. */
     public function analyser(Reservation $r): array
@@ -100,7 +114,7 @@ class RecommendationService
         return null;
     }
 
-    private function retardsDuDemandeur(int $userId): int
+    public function retardsDuDemandeur(int $userId): int
     {
         return Reservation::where('user_id', $userId)->whereIn('statut', [Reservation::TERMINEE, Reservation::RENDUE])->get()
             ->filter(function (Reservation $x) {

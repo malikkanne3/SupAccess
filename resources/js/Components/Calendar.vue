@@ -1,7 +1,10 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
+import { Link } from '@inertiajs/vue3';
 import Icon from './Icon.vue';
-import { addDays, fmtTime, parse, startOfWeek, ymd } from '../utils';
+import Modal from './Modal.vue';
+import StatusBadge from './StatusBadge.vue';
+import { addDays, fmtDT, fmtRange, fmtTime, parse, startOfWeek, ymd } from '../utils';
 
 const props = defineProps({
     equipementId: { type: [Number, String], default: null },
@@ -13,6 +16,8 @@ const mode = ref('mois');
 const curseur = ref(new Date());
 const evenements = ref([]);
 const chargement = ref(false);
+const detail = ref(null); // réservation ouverte dans la fenêtre de détails
+const d = computed(() => (detail.value ? detail.value.details : {}));
 const aujourdhui = ymd(new Date());
 
 const jours = computed(() => {
@@ -98,10 +103,10 @@ watch([jours, () => props.equipementId], charger);
                     </span>
                 </div>
                 <template v-for="(e, i) in dansJour(j)" :key="e.id">
-                    <span v-if="i < limite" class="ev" :class="[e.statut, { mine: e.mine }]" :title="info(e)">
+                    <button v-if="i < limite" type="button" class="ev" :class="e.statut" :title="info(e)" @click="detail = e">
                         {{ e.titre }} ×{{ e.quantite }}
                         <small>{{ fmtTime(e.debut) }}–{{ fmtTime(e.fin) }}<template v-if="e.par"> · {{ e.par }}</template></small>
-                    </span>
+                    </button>
                 </template>
                 <span v-if="dansJour(j).length > limite" class="more">+{{ dansJour(j).length - limite }} autre(s)</span>
             </div>
@@ -111,8 +116,41 @@ watch([jours, () => props.equipementId], charger);
             <span><i style="background: var(--blue)" />Acceptée</span>
             <span><i style="background: var(--purple)" />Terminée, à rendre</span>
             <span><i style="background: #7b8aa8" />Rendue</span>
-            <span><i style="background: var(--gold-l); border: 1.5px dashed var(--gold-d)" />{{ global ? 'En attente de décision' : 'Ma demande en attente' }}</span>
+            <span><i style="background: var(--red-l); border: 1.5px solid #f1a6ae" />Refusée</span>
+            <template v-if="global">
+                <span><i style="background: var(--gold-l); border: 1.5px dashed var(--gold-d)" />En attente de décision</span>
+                <span><i style="background: #eceff6; border: 1.5px solid #cfd6e6" />Annulée</span>
+            </template>
             <span v-if="capacite !== null"><i style="background: var(--green-l)" />Places libres par jour</span>
         </div>
+
+        <Modal v-if="detail" :titre="d.equipement" :sous="`Réservation n°${detail.id}`" @close="detail = null">
+            <div class="row between wrap" style="margin-bottom: 14px">
+                <StatusBadge :s="detail.statut" />
+                <span class="small muted">{{ fmtRange(d.debut, d.fin) }}</span>
+            </div>
+            <dl class="kv" style="margin: 0">
+                <dt>Équipement</dt><dd>{{ d.equipement }}</dd>
+                <template v-if="d.categorie"><dt>Catégorie</dt><dd>{{ d.categorie }}</dd></template>
+                <dt>Quantité</dt><dd>{{ d.quantite }}</dd>
+                <dt>Début</dt><dd>{{ fmtDT(d.debut) }}</dd>
+                <dt>Fin</dt><dd>{{ fmtDT(d.fin) }}</dd>
+                <template v-if="d.demandeur">
+                    <dt>Demandeur</dt><dd>{{ d.demandeur.nom }}</dd>
+                    <dt>E-mail</dt><dd>{{ d.demandeur.email }}</dd>
+                    <dt>Classe ou service</dt><dd>{{ d.demandeur.service || '—' }}</dd>
+                </template>
+                <dt>Motif</dt><dd>{{ d.motif || '—' }}</dd>
+                <template v-if="d.motif_refus"><dt>Motif du refus</dt><dd style="color: var(--red)">{{ d.motif_refus }}</dd></template>
+                <template v-if="d.alternative"><dt>Alternative proposée</dt><dd>{{ d.alternative }}</dd></template>
+                <template v-if="d.traitee_par"><dt>Traitée par</dt><dd>{{ d.traitee_par }}</dd></template>
+                <dt>Demande faite le</dt><dd>{{ fmtDT(d.demande_le) }}</dd>
+                <template v-if="d.rendu_le"><dt>Retour enregistré le</dt><dd>{{ fmtDT(d.rendu_le) }}</dd></template>
+            </dl>
+            <div class="foot" style="margin-top: 18px">
+                <Link v-if="global && detail.statut === 'EN_ATTENTE'" href="/demandes" class="btn btn-gold">Traiter la demande</Link>
+                <button type="button" class="btn btn-ghost" @click="detail = null">Fermer</button>
+            </div>
+        </Modal>
     </div>
 </template>

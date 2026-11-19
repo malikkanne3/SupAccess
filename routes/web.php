@@ -13,25 +13,35 @@ use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PanneController;
 use App\Http\Controllers\ProfilController;
 use App\Http\Controllers\ReservationController;
+use App\Models\User;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/tableau-de-bord');
 
 /* Visiteur : s'inscrire / se connecter (use cases du demandeur) */
 Route::middleware('guest')->group(function () {
-    Route::get('/connexion', [AuthController::class, 'showLogin'])->name('login');
-    Route::post('/connexion', [AuthController::class, 'login']);
+    // Demandeur : connexion + inscription libre
+    Route::get('/connexion', [AuthController::class, 'showLogin'])->name('login')->defaults('portail', User::DEMANDEUR);
+    Route::post('/connexion', [AuthController::class, 'login'])->defaults('portail', User::DEMANDEUR);
     Route::get('/inscription', [AuthController::class, 'showRegister']);
     Route::post('/inscription', [AuthController::class, 'register']);
+
+    // Gestionnaire et administrateur : un portail chacun, sans inscription (comptes créés par l'administration)
+    Route::get('/gestionnaire/connexion', [AuthController::class, 'showLogin'])->name('login.gestionnaire')->defaults('portail', User::GESTIONNAIRE);
+    Route::post('/gestionnaire/connexion', [AuthController::class, 'login'])->defaults('portail', User::GESTIONNAIRE);
+    Route::get('/admin/connexion', [AuthController::class, 'showLogin'])->name('login.admin')->defaults('portail', User::ADMIN);
+    Route::post('/admin/connexion', [AuthController::class, 'login'])->defaults('portail', User::ADMIN);
 });
 
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', 'actif'])->group(function () {
     Route::post('/deconnexion', [AuthController::class, 'logout']);
     Route::get('/tableau-de-bord', [DashboardController::class, 'index'])->name('dashboard');
 
     // Profil + notifications : tous les rôles
     Route::get('/profil', [ProfilController::class, 'edit']);
     Route::put('/profil', [ProfilController::class, 'update']);
+    Route::post('/profil/photo', [ProfilController::class, 'photo']);
+    Route::delete('/profil/photo', [ProfilController::class, 'supprimerPhoto']);
     Route::put('/profil/mot-de-passe', [ProfilController::class, 'motDePasse']);
     Route::get('/notifications', [NotificationController::class, 'index']);
     Route::post('/notifications/tout-lire', [NotificationController::class, 'toutLire']);

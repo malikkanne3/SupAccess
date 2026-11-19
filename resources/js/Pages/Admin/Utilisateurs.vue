@@ -1,53 +1,85 @@
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import Icon from '../../Components/Icon.vue';
+import Avatar from '../../Components/Avatar.vue';
 import Modal from '../../Components/Modal.vue';
+import SearchBox from '../../Components/SearchBox.vue';
+import FilterChips from '../../Components/FilterChips.vue';
 import { fmtDate, ROLES } from '../../utils';
 
-const props = defineProps({ users: Object, filtres: Object });
+const props = defineProps({ users: Object, filtres: Object, resume: Object });
 const moi = usePage().props.auth.user.id;
 const q = ref(props.filtres.q || '');
 const role = ref(props.filtres.role || '');
+const statut = ref(props.filtres.statut || '');
 const ouverte = ref(false);
 const form = useForm({ name: '', email: '', role: 'gestionnaire', service: '', password: '' });
 
+const actifs = computed(() => !!(q.value || role.value || statut.value));
+const requete = () => router.get('/admin/utilisateurs', { q: q.value || undefined, role: role.value || undefined, statut: statut.value || undefined }, { preserveState: true, preserveScroll: true, replace: true });
 let t;
-watch([q, role], () => { clearTimeout(t); t = setTimeout(() => router.get('/admin/utilisateurs', { q: q.value || undefined, role: role.value || undefined }, { preserveState: true, replace: true }), 300); });
+watch(q, () => { clearTimeout(t); t = setTimeout(requete, 300); });
+watch([role, statut], requete);
+const reinitialiser = () => { q.value = ''; role.value = ''; statut.value = ''; };
+
+const pastilles = computed(() => [
+    { value: '', label: 'Tous', count: props.resume.total },
+    { value: 'actif', label: 'Actifs', count: props.resume.actifs },
+    { value: 'inactif', label: 'Désactivés', count: props.resume.inactifs },
+    { value: 'retard', label: 'Matériel non rendu', count: props.resume.en_retard, alerte: props.resume.en_retard > 0 },
+    { value: 'sans_photo', label: 'Sans photo', count: props.resume.sans_photo },
+]);
 
 const creer = () => form.post('/admin/utilisateurs', { preserveScroll: true, onSuccess: () => { ouverte.value = false; form.reset(); } });
 const maj = (u, champs) => router.put(`/admin/utilisateurs/${u.id}`, { role: u.role, actif: u.actif, ...champs }, { preserveScroll: true });
 const generer = () => { form.password = Math.random().toString(36).slice(2, 7) + Math.random().toString(36).slice(2, 7).toUpperCase() + '#7'; };
+const chipRole = { demandeur: '', gestionnaire: 'green', admin: 'purple' };
 </script>
 
 <template>
     <Head title="Utilisateurs" />
     <div class="ph">
-        <div><h1>Utilisateurs</h1><p>Gérez les comptes, les rôles et l'accès. Un compte désactivé ne peut plus se connecter, mais son historique est conservé.</p></div>
+        <div><h1>Utilisateurs</h1><p>Gérez les comptes, les rôles et l'accès. Cliquez sur une photo pour l'agrandir et identifier la personne. Un compte désactivé ne peut plus se connecter, mais son historique est conservé.</p></div>
         <button class="btn btn-gold" @click="ouverte = true"><Icon name="plus" :size="18" /> Créer un compte</button>
     </div>
 
-    <div class="filters" style="grid-template-columns: 2fr 1fr">
-        <div class="search"><Icon name="search" :size="18" /><input v-model="q" class="in" placeholder="Nom ou e-mail" aria-label="Rechercher" /></div>
+    <div class="fbar">
+        <SearchBox v-model="q" placeholder="Nom, e-mail ou service" label="Rechercher un utilisateur" />
         <select v-model="role" class="in" aria-label="Rôle"><option value="">Tous les rôles</option><option v-for="(l, k) in ROLES" :key="k" :value="k">{{ l }}</option></select>
+    </div>
+    <FilterChips v-model="statut" :options="pastilles" label="Filtrer par état du compte" />
+
+    <div class="rcount">
+        <span><b>{{ users.total }}</b> utilisateur(s) trouvé(s)</span>
+        <button v-if="actifs" type="button" @click="reinitialiser">Réinitialiser les filtres</button>
     </div>
 
     <div class="tbl-wrap">
-        <table class="tbl">
+        <table class="tbl stack">
             <thead><tr><th>Utilisateur</th><th>Service</th><th>Rôle</th><th>Réservations</th><th>Inscrit le</th><th>Accès</th></tr></thead>
             <tbody>
-                <tr v-if="!users.data.length"><td colspan="6" class="empty">Aucun utilisateur trouvé.</td></tr>
-                <tr v-for="u in users.data" :key="u.id">
-                    <td><div class="b">{{ u.name }}</div><div class="small muted">{{ u.email }}</div></td>
-                    <td>{{ u.service || '—' }}</td>
-                    <td>
+                <tr v-if="!users.data.length"><td colspan="6" class="empty">Aucun utilisateur ne correspond à votre recherche.</td></tr>
+                <tr v-for="(u, i) in users.data" :key="u.id" class="rise" :style="{ '--i': i }">
+                    <td class="main">
+                        <div class="person">
+                            <Avatar :photo="u.photo_url" :nom="u.name" :size="46" zoom :off="!u.actif" :sous="u.email" />
+                            <div>
+                                <div class="b">{{ u.name }} <span v-if="!u.actif" class="chip gray">Désactivé</span></div>
+                                <div class="small muted">{{ u.email }}</div>
+                                <div v-if="u.non_rendus" class="mt-s"><span class="chip red">{{ u.non_rendus }} équipement(s) non rendu(s)</span></div>
+                            </div>
+                        </div>
+                    </td>
+                    <td data-label="Service">{{ u.service || '—' }}</td>
+                    <td data-label="Rôle">
                         <select class="in" style="padding: 6px 10px; width: auto" :value="u.role" :disabled="u.id === moi" :aria-label="`Rôle de ${u.name}`" @change="maj(u, { role: $event.target.value })">
                             <option v-for="(l, k) in ROLES" :key="k" :value="k">{{ l }}</option>
                         </select>
                     </td>
-                    <td>{{ u.reservations }}</td>
-                    <td>{{ fmtDate(u.created_at) }}</td>
-                    <td>
+                    <td data-label="Réservations">{{ u.reservations }}</td>
+                    <td data-label="Inscrit le">{{ fmtDate(u.created_at) }}</td>
+                    <td data-label="Accès" class="acts">
                         <button v-if="u.id !== moi" class="btn btn-sm" :class="u.actif ? 'btn-ghost' : 'btn-green'" @click="maj(u, { actif: !u.actif })">{{ u.actif ? 'Désactiver' : 'Réactiver' }}</button>
                         <span v-else class="chip">Vous</span>
                     </td>

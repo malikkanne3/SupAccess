@@ -33,7 +33,9 @@ class GestionReservationController extends Controller
             'attente' => (clone $requete)->where('statut', Reservation::EN_ATTENTE)->orderBy('created_at'),
             'cours' => (clone $requete)->whereIn('statut', [Reservation::ACCEPTEE, Reservation::ALTERNATIVE])->orderBy('date_debut'),
             'retours' => (clone $requete)->where('statut', Reservation::TERMINEE)->orderBy('date_fin'),
-            default => (clone $requete)->latest('created_at'),
+            default => (clone $requete)
+                ->when($request->filled('statut') && in_array($request->statut, Reservation::STATUTS, true), fn ($q) => $q->where('statut', $request->statut))
+                ->latest('created_at'),
         };
 
         $reservations = $liste->take(60)->get()->map(function (Reservation $r) use ($vue) {
@@ -41,6 +43,7 @@ class GestionReservationController extends Controller
                 'demandeur' => $r->demandeur->name,
                 'email' => $r->demandeur->email,
                 'service' => $r->demandeur->service,
+                'photo_url' => $r->demandeur->photo_url,
                 'peut_rendre' => in_array($r->statut, [Reservation::ACCEPTEE, Reservation::TERMINEE], true),
                 'retard_heures' => $r->statut === Reservation::TERMINEE ? max(0, (int) $r->date_fin->diffInHours(now())) : null,
             ];
@@ -69,6 +72,7 @@ class GestionReservationController extends Controller
                 'retours' => Reservation::where('statut', Reservation::TERMINEE)->count(),
             ],
             'q' => $request->q,
+            'statut' => $request->statut,
         ]);
     }
 
@@ -113,9 +117,9 @@ class GestionReservationController extends Controller
         return $this->agir(fn () => $this->service->marquerRendu($request->user(), $reservation->load('equipement', 'demandeur')), 'Équipement marqué comme rendu.');
     }
 
-    public function relancer(Reservation $reservation)
+    public function relancer(Request $request, Reservation $reservation)
     {
-        return $this->agir(fn () => $this->service->relancer($reservation->load('equipement', 'demandeur')), 'Relance envoyée au demandeur (notification et e-mail).');
+        return $this->agir(fn () => $this->service->relancer($reservation->load('equipement', 'demandeur'), $request->user()), 'Relance envoyée au demandeur (notification et e-mail).');
     }
 
     private function agir(callable $action, string $succes)

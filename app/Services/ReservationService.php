@@ -9,6 +9,7 @@ use App\Models\User;
 use Carbon\Carbon;
 use DomainException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 /** Règles métier du cahier des charges (section 5) + workflow complet d'une réservation. */
@@ -49,15 +50,12 @@ class ReservationService
         }
 
         if (! $erreurs) {
+            // Un message unique : le demandeur ne doit connaître ni le stock, ni les pannes, ni les réservations des autres.
+            $indisponible = 'Cet équipement n\'est pas disponible en quantité suffisante sur cette période. Essayez d\'autres dates ou une quantité plus petite.';
             if ($e->quantiteEnPanne() >= $e->quantite_totale) {              // en panne = non réservable
-                $erreurs['equipement_id'] = 'Cet équipement est en panne : il ne peut pas être réservé.';
-            } else {
-                $dispo = $e->quantiteDisponible($debut, $fin, $ignorerId);   // pas de double réservation
-                if ($quantite > $dispo) {
-                    $erreurs['quantite'] = $dispo === 0
-                        ? 'Cet équipement est déjà pris sur cette période.'
-                        : "Seulement {$dispo} exemplaire(s) disponible(s) sur cette période.";
-                }
+                $erreurs['equipement_id'] = $indisponible;
+            } elseif ($quantite > $e->quantiteDisponible($debut, $fin, $ignorerId)) {   // pas de double réservation
+                $erreurs['quantite'] = $indisponible;
             }
         }
 
@@ -93,11 +91,26 @@ class ReservationService
             $r->load('equipement');
             $this->ia->enregistrer($r);
 
+            // Mail du gestionnaire : détails de la demande + recommandation de l'IA.
+            $r->setRelation('demandeur', $user);
+            $analyse = $this->ia->analyser($r);
+            $alternative = $analyse['alternative_id'] ? Equipement::find($analyse['alternative_id']) : null;
+            $passees = Reservation::where('user_id', $user->id)->where('id', '!=', $r->id);
+            $historique = [
+                'total' => (clone $passees)->count(),
+                'rendues' => (clone $passees)->where('statut', Reservation::RENDUE)->count(),
+                'retards' => $this->ia->retardsDuDemandeur($user->id),
+            ];
+
             Notifier::gestionnaires(
                 "Nouvelle demande : {$user->name}".($user->service ? " ({$user->service})" : '')." souhaite réserver {$e->nom} ×{$r->quantite} du {$debut->format('d/m/Y H:i')} au {$fin->format('d/m/Y H:i')}.",
-                'info', '/demandes'
+                'info', '/demandes', true,
+                CourrielFactory::nouvelleDemande($r, $analyse, $alternative?->nom, $e->quantiteDisponible($debut, $fin, $r->id), $e->quantite_totale, $historique)
             );
-            Notifier::envoyer($user, "Votre demande pour « {$e->nom} » est enregistrée. Elle sera examinée par le gestionnaire.", 'success', '/mes-reservations');
+            Notifier::envoyer(
+                $user, "Votre demande pour « {$e->nom} » est enregistrée. Elle sera examinée par le gestionnaire.", 'success', '/mes-reservations', true,
+                CourrielFactory::demandeEnregistree($r, $user->reservationsActives()->count(), $this->limite())
+            );
 
             return $r;
         });
@@ -178,7 +191,7 @@ class ReservationService
             }
             $r->accepter($g);
             $this->ia->decision($r, 'ACCEPTEE');
-            Notifier::envoyer($r->demandeur, "Bonne nouvelle : votre réservation de {$r->equipement->nom} (du {$r->date_debut->format('d/m H:i')} au {$r->date_fin->format('d/m H:i')}) est acceptée.", 'success', '/mes-reservations');
+            Notifier::envoyer($r->demandeur, "Bonne nouvelle : votre réservation de {$r->equipement->nom} (du {$r->date_debut->format('d/m H:i')} au {$r->date_fin->format('d/m H:i')}) est acceptée.", 'success', '/mes-reservations', true, CourrielFactory::acceptee($r, $g));
         });
     }
 
@@ -188,7 +201,7 @@ class ReservationService
         $r->refuser($g, $raison);
         $this->ia->decision($r, $etait === Reservation::EN_ATTENTE ? 'REFUSEE' : 'ANNULEE');
         $verbe = $etait === Reservation::EN_ATTENTE ? 'refusée' : 'annulée';
-        Notifier::envoyer($r->demandeur, "Votre réservation de {$r->equipement->nom} a été {$verbe}. Motif : {$raison}", 'danger', '/mes-reservations');
+        Notifier::envoyer($r->demandeur, "Votre réservation de {$r->equipement->nom} a été {$verbe}. Motif : {$raison}", 'danger', '/mes-reservations', true, CourrielFactory::refusee($r, $g, $raison, $etait !== Reservation::EN_ATTENTE));
     }
 
     public function proposerAlternative(User $g, Reservation $r, int $equipementId): void
@@ -205,7 +218,8 @@ class ReservationService
         }
         $r->update(['statut' => Reservation::ALTERNATIVE, 'equipement_propose_id' => $alt->id, 'gestionnaire_id' => $g->id]);
         $this->ia->decision($r, 'ALTERNATIVE');
-        Notifier::envoyer($r->demandeur, "Le gestionnaire vous propose « {$alt->nom} » à la place de {$r->equipement->nom}. Confirmez ou refusez depuis « Mes réservations ».", 'warning', '/mes-reservations');
+        $alt->loadMissing('categorie');
+        Notifier::envoyer($r->demandeur, "Le gestionnaire vous propose « {$alt->nom} » à la place de {$r->equipement->nom}. Confirmez ou refusez depuis « Mes réservations ».", 'warning', '/mes-reservations', true, CourrielFactory::alternative($r, $alt, $g));
     }
 
     public function marquerRendu(User $g, Reservation $r): void
@@ -214,12 +228,12 @@ class ReservationService
         Notifier::envoyer($r->demandeur, "Le retour de {$r->equipement->nom} est enregistré. Merci !", 'success', '/mes-reservations', false);
     }
 
-    public function relancer(Reservation $r): void
+    public function relancer(Reservation $r, ?User $g = null): void
     {
         if ($r->statut !== Reservation::TERMINEE) {
             throw new DomainException("Seul un équipement non rendu après la date de fin peut faire l'objet d'une relance.");
         }
-        Notifier::envoyer($r->demandeur, "Rappel : {$r->equipement->nom} (×{$r->quantite}) devait être rendu le {$r->date_fin->format('d/m/Y à H:i')}. Merci de le rapporter au gestionnaire dès que possible.", 'danger', '/mes-reservations');
+        Notifier::envoyer($r->demandeur, "Rappel : {$r->equipement->nom} (×{$r->quantite}) devait être rendu le {$r->date_fin->format('d/m/Y à H:i')}. Merci de le rapporter au gestionnaire dès que possible.", 'danger', '/mes-reservations', true, CourrielFactory::relance($r, $g ?? $r->gestionnaire));
     }
 
     /* ------------------------------------------------------------------ Automatismes */
@@ -231,7 +245,7 @@ class ReservationService
         Reservation::with(['equipement', 'demandeur'])->where('statut', Reservation::ACCEPTEE)->where('date_fin', '<=', now())->get()
             ->each(function (Reservation $r) use (&$n) {
                 $r->terminer();
-                Notifier::envoyer($r->demandeur, "Votre réservation de {$r->equipement->nom} est terminée. Merci de retourner l'équipement au gestionnaire, qui le marquera comme rendu.", 'warning', '/mes-reservations');
+                Notifier::envoyer($r->demandeur, "Votre réservation de {$r->equipement->nom} est terminée. Merci de retourner l'équipement au gestionnaire, qui le marquera comme rendu.", 'warning', '/mes-reservations', true, CourrielFactory::rappelRetour($r));
                 $n++;
             });
 
@@ -241,6 +255,58 @@ class ReservationService
                 Notifier::envoyer($r->demandeur, "Votre demande pour {$r->equipement->nom} a expiré faute de traitement avant la fin de la période.", 'info', '/mes-reservations', false);
             });
 
+        $this->traiterRetardsLongs();
+
         return $n;
+    }
+
+    /**
+     * Retard de plus de 3 jours : l'IA désactive automatiquement le compte du demandeur, le prévient,
+     * informe les gestionnaires et alerte l'administration (une seule fois par réservation).
+     * Appelé par le planificateur et, en filet de sécurité, avec la clôture des réservations.
+     * La réactivation reste une décision de l'administration (page « Utilisateurs »).
+     */
+    public function traiterRetardsLongs(): int
+    {
+        $retards = Reservation::with(['equipement.categorie', 'demandeur', 'gestionnaire'])
+            ->where('statut', Reservation::TERMINEE)
+            ->where('date_fin', '<=', now()->subDays(RecommendationService::DELAI_DESACTIVATION_JOURS))
+            ->whereNull('alerte_admin_at')
+            ->get();
+
+        if ($retards->isEmpty()) {
+            return 0;
+        }
+
+        $enAttente = Reservation::where('statut', Reservation::TERMINEE)->count();
+        $traitees = 0;
+
+        foreach ($retards as $r) {
+            // On « réserve » le traitement d'abord : deux requêtes simultanées ne le font pas deux fois.
+            if (Reservation::whereKey($r->id)->whereNull('alerte_admin_at')->update(['alerte_admin_at' => now()]) === 0) {
+                continue;
+            }
+
+            $desactive = false;
+            if ($this->ia->doitDesactiver($r)) {
+                $r->demandeur->update(['actif' => false]);
+                $desactive = true;
+                Log::notice("SupAccess : compte de {$r->demandeur->email} désactivé automatiquement (équipement non rendu depuis plus de ".RecommendationService::DELAI_DESACTIVATION_JOURS.' jours, réservation #'.$r->id.').');
+
+                Notifier::courriel($r->demandeur, CourrielFactory::compteDesactive($r));   // pas de cloche : le compte n'est plus accessible
+                Notifier::gestionnaires(
+                    "Le compte de {$r->demandeur->name} a été désactivé automatiquement : {$r->equipement->nom} n'est pas rendu depuis plus de ".RecommendationService::DELAI_DESACTIVATION_JOURS.' jours.',
+                    'danger', '/demandes?vue=retours', false
+                );
+            }
+
+            if (Notifier::admins(CourrielFactory::retardAdmin($r, max(0, $enAttente - 1), $desactive)) === 0) {
+                Reservation::whereKey($r->id)->update(['alerte_admin_at' => null]);   // aucun mail admin parti : on réessaiera
+                continue;
+            }
+            $traitees++;
+        }
+
+        return $traitees;
     }
 }

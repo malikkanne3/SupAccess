@@ -110,14 +110,12 @@ class ReservationController extends Controller
     private function contexte(): array
     {
         return [
-            'equipements' => Equipement::with('categorie')->withSum('pannesActives as panne_qty', 'quantite')->orderBy('nom')->get()
+            // Noms et catégories seulement : aucune donnée de stock, de panne ou de réservation.
+            'equipements' => Equipement::with('categorie')->orderBy('nom')->get()
                 ->map(fn ($e) => [
                     'id' => $e->id,
                     'nom' => $e->nom,
                     'categorie' => $e->categorie?->nom,
-                    'quantite_totale' => $e->quantite_totale,
-                    'quantite_disponible' => $e->quantiteDisponible(),
-                    'en_panne_totale' => $e->quantiteEnPanne() >= $e->quantite_totale,
                 ]),
             'regles' => [
                 'limite' => $this->service->limite(),

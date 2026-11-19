@@ -86,6 +86,18 @@ class Equipement extends Model
         return $dispo > 0 ? 'DISPO' : 'RESERVE';
     }
 
+    /** Fiche vue par un demandeur : aucune information de stock, de panne ni de réservation. */
+    public function toPublic(): array
+    {
+        return [
+            'id' => $this->id,
+            'nom' => $this->nom,
+            'description' => $this->description,
+            'image_url' => $this->image_url,
+            'categorie' => $this->categorie ? ['id' => $this->categorie->id, 'nom' => $this->categorie->nom] : null,
+        ];
+    }
+
     public function toCard(): array
     {
         $dispo = $this->quantiteDisponible();

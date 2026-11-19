@@ -22,3 +22,43 @@ export const depuis = (s) => {
     return `il y a ${Math.round(min / 1440)} j`;
 };
 export const ROLES = { demandeur: 'Demandeur', gestionnaire: 'Gestionnaire', admin: 'Administration' };
+
+export const salutation = () => (new Date().getHours() >= 18 ? 'Bonsoir' : 'Bonjour');
+export const jourDuMois = (s) => (s ? parse(s).getDate() : '');
+export const moisCourt = (s) => (s ? parse(s).toLocaleDateString('fr-FR', { month: 'short' }).replace('.', '') : '');
+export const plur = (n, un, plusieurs) => `${n} ${n > 1 ? plusieurs : un}`;
+
+/** Temps restant avant une date de fin : « 3 h 20 », « 2 jours »… */
+export const restant = (fin) => {
+    const min = Math.round((parse(fin).getTime() - Date.now()) / 60000);
+    if (min <= 0) return 'terminée';
+    if (min < 60) return `${min} min`;
+    if (min < 1440) { const h = Math.floor(min / 60), m = min % 60; return m ? `${h} h ${pad(m)}` : `${h} h`; }
+    const j = Math.round(min / 1440);
+    return `${j} jour${j > 1 ? 's' : ''}`;
+};
+
+/** Délai avant un début : « dans 3 h », « demain », « dans 4 jours ». */
+export const dans = (debut) => {
+    const min = Math.round((parse(debut).getTime() - Date.now()) / 60000);
+    if (min <= 0) return 'en cours';
+    if (min < 60) return `dans ${min} min`;
+    if (min < 1440) return `dans ${Math.round(min / 60)} h`;
+    const j = Math.round(min / 1440);
+    return j === 1 ? 'demain' : `dans ${j} jours`;
+};
+
+/** Solidité d'un mot de passe : 0 (vide) à 4. */
+export const forceMotDePasse = (p) => {
+    if (!p) return 0;
+    let n = 0;
+    if (p.length >= 8) n++;
+    if (/[a-z]/.test(p) && /[A-Z]/.test(p)) n++;
+    if (/\d/.test(p)) n++;
+    if (/[^A-Za-z0-9]/.test(p) || p.length >= 12) n++;
+    return Math.max(1, n);
+};
+export const LIBELLES_FORCE = ['', 'Faible', 'Moyen', 'Bon', 'Excellent'];
+
+/** Texte sans accents ni majuscules : recherche tolérante côté navigateur. */
+export const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();

@@ -29,7 +29,7 @@ const titre = computed(() => (e ? "Modifier l'équipement" : 'Nouvel équipement
 <template>
     <Head :title="titre" />
     <div class="ph">
-        <div><Link href="/equipements" class="small b">Retour au catalogue</Link><h1 style="margin-top: 6px">{{ titre }}</h1><p>Un équipement correspond à un modèle précis. N'indiquez une quantité que pour des exemplaires strictement identiques.</p></div>
+        <div><h1>{{ titre }}</h1><p>Un équipement correspond à un modèle précis. N'indiquez une quantité que pour des exemplaires strictement identiques.</p></div>
     </div>
 
     <form class="grid g-main" @submit.prevent="envoyer" novalidate>

@@ -31,18 +31,32 @@ class DashboardController extends Controller
     {
         $mes = $user->reservations()->with('equipement')->get();
         $compte = fn (string $s) => $mes->where('statut', $s)->count();
+        $maintenant = now();
 
         return [
             'actives' => $user->reservationsActives()->count(),
             'limite' => $service->limite(),
             'en_attente' => $compte(Reservation::EN_ATTENTE),
             'acceptees' => $compte(Reservation::ACCEPTEE),
+            'total' => $mes->count(),
+            'rendues' => $compte(Reservation::RENDUE),
             'a_rendre' => $mes->where('statut', Reservation::TERMINEE)->map->dto()->values(),
             'alternatives' => $mes->where('statut', Reservation::ALTERNATIVE)->count(),
+            // Réservations acceptées dont la période est en cours : « à utiliser maintenant ».
+            'en_cours' => $mes->where('statut', Reservation::ACCEPTEE)
+                ->filter(fn ($r) => $r->date_debut->lte($maintenant) && $r->date_fin->gte($maintenant))
+                ->sortBy('date_fin')->map->dto()->values(),
             'prochaines' => $mes->whereIn('statut', [Reservation::ACCEPTEE, Reservation::EN_ATTENTE, Reservation::ALTERNATIVE])
+                ->filter(fn ($r) => $r->date_fin->gte($maintenant))
                 ->sortBy('date_debut')->take(5)->map->dto()->values(),
-            'disponibles' => Equipement::with('categorie')->withSum('pannesActives as panne_qty', 'quantite')->orderBy('nom')->get()
-                ->map->toCard()->filter(fn ($e) => $e['quantite_disponible'] > 0)->take(6)->values(),
+            'photo_manquante' => ! $user->photo,
+            'notifications' => $user->notifications()->take(4)->get()->map(fn ($n) => [
+                'id' => $n->id, 'type' => $n->type, 'message' => $n->message, 'lien' => $n->lien,
+                'lu' => (bool) $n->lu_at, 'date' => $n->created_at->format('Y-m-d H:i:s'),
+            ])->values(),
+            // Aperçu du catalogue : pas de stock, pas d'état, et aucun équipement masqué selon sa disponibilité.
+            'catalogue' => Equipement::with('categorie')->orderBy('nom')->take(6)->get()->map->toPublic()->values(),
+            'nb_catalogue' => Equipement::count(),
         ];
     }
 
@@ -72,10 +86,11 @@ class DashboardController extends Controller
             'attente' => $attente->take(5)->map(fn ($r) => $r->dto() + [
                 'demandeur' => $r->demandeur->name,
                 'service' => $r->demandeur->service,
+                'photo_url' => $r->demandeur->photo_url,
                 'ia' => $ia->analyser($r)['type'],
             ])->values(),
             'retours' => Reservation::with(['equipement', 'demandeur'])->where('statut', Reservation::TERMINEE)->orderBy('date_fin')->take(5)->get()
-                ->map(fn ($r) => $r->dto() + ['demandeur' => $r->demandeur->name, 'service' => $r->demandeur->service])->values(),
+                ->map(fn ($r) => $r->dto() + ['demandeur' => $r->demandeur->name, 'service' => $r->demandeur->service, 'photo_url' => $r->demandeur->photo_url, 'email' => $r->demandeur->email])->values(),
         ];
     }
 
@@ -91,6 +106,16 @@ class DashboardController extends Controller
                 'inactifs' => User::where('actif', false)->count(),
             ],
             'nb_equipements' => Equipement::count(),
+            'sans_photo' => User::where('role', User::DEMANDEUR)->whereNull('photo')->count(),
+            'recents' => User::latest()->take(5)->get()->map(fn ($u) => [
+                'id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'role' => $u->role, 'service' => $u->service,
+                'actif' => $u->actif, 'photo_url' => $u->photo_url, 'initiales' => $u->initiales,
+            ])->values(),
+            'retards' => Reservation::with(['equipement', 'demandeur'])->where('statut', Reservation::TERMINEE)->orderBy('date_fin')->take(5)->get()
+                ->map(fn ($r) => $r->dto() + [
+                    'demandeur' => $r->demandeur->name, 'email' => $r->demandeur->email, 'service' => $r->demandeur->service,
+                    'photo_url' => $r->demandeur->photo_url, 'initiales' => $r->demandeur->initiales, 'actif' => $r->demandeur->actif,
+                ])->values(),
             'resume' => $r['resume'],
             'top' => array_slice($r['equipements'], 0, 5),
             'limite' => $service->limite(),

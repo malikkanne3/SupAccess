@@ -15,18 +15,23 @@ class EquipementController extends Controller
 {
     public function index(Request $request)
     {
-        $equipements = Equipement::with('categorie')->withSum('pannesActives as panne_qty', 'quantite')
+        $gestion = $request->user()->role === User::GESTIONNAIRE;
+
+        $liste = Equipement::with('categorie')
             ->when($request->filled('q'), fn ($q) => $q->where('nom', 'like', '%'.$request->q.'%'))
             ->when($request->filled('categorie'), fn ($q) => $q->where('categorie_id', $request->categorie))
-            ->orderBy('nom')->get()
-            ->map->toCard()
-            ->when($request->filled('etat'), fn ($c) => $c->where('etat', $request->etat))
-            ->values();
+            ->orderBy('nom');
+
+        // Stocks, pannes et états : réservés au gestionnaire. Le demandeur ne reçoit que la fiche publique.
+        $equipements = $gestion
+            ? $liste->withSum('pannesActives as panne_qty', 'quantite')->get()->map->toCard()
+                ->when($request->filled('etat'), fn ($c) => $c->where('etat', $request->etat))->values()
+            : $liste->get()->map->toPublic()->values();
 
         return Inertia::render('Equipements/Index', [
             'equipements' => $equipements,
             'categories' => Categorie::orderBy('nom')->get(['id', 'nom']),
-            'filtres' => $request->only('q', 'categorie', 'etat'),
+            'filtres' => $gestion ? $request->only('q', 'categorie', 'etat') : $request->only('q', 'categorie'),
         ]);
     }
 
@@ -35,10 +40,17 @@ class EquipementController extends Controller
         $equipement->load('categorie');
         $gestion = auth()->user()->role === User::GESTIONNAIRE;
 
+        // Le demandeur ne voit ni stock, ni état, ni historique d'utilisation : uniquement la fiche publique.
+        if (! $gestion) {
+            return Inertia::render('Equipements/Show', [
+                'equipement' => $equipement->toPublic(),
+                'historique' => [],
+                'pannes' => [],
+            ]);
+        }
+
         $historique = $equipement->reservations()->with('demandeur')
-            ->whereIn('statut', $gestion
-                ? [Reservation::ACCEPTEE, Reservation::TERMINEE, Reservation::RENDUE, Reservation::REFUSEE, Reservation::ANNULEE, Reservation::EN_ATTENTE]
-                : [Reservation::ACCEPTEE, Reservation::TERMINEE, Reservation::RENDUE])
+            ->whereIn('statut', [Reservation::ACCEPTEE, Reservation::TERMINEE, Reservation::RENDUE, Reservation::REFUSEE, Reservation::ANNULEE, Reservation::EN_ATTENTE])
             ->latest('date_debut')->take(15)->get()
             ->map(fn ($r) => [
                 'id' => $r->id,
@@ -46,18 +58,19 @@ class EquipementController extends Controller
                 'quantite' => $r->quantite,
                 'date_debut' => $r->date_debut->format('Y-m-d H:i:s'),
                 'date_fin' => $r->date_fin->format('Y-m-d H:i:s'),
-                'demandeur' => $gestion ? $r->demandeur->name : null,
+                'demandeur' => $r->demandeur->name,
                 'service' => $r->demandeur->service,
+                'photo_url' => $r->demandeur->photo_url,
             ]);
 
         return Inertia::render('Equipements/Show', [
             'equipement' => $equipement->toCard(),
             'historique' => $historique,
-            'pannes' => $gestion ? $equipement->pannes()->latest()->take(10)->get()->map(fn ($p) => [
+            'pannes' => $equipement->pannes()->latest()->take(10)->get()->map(fn ($p) => [
                 'id' => $p->id, 'quantite' => $p->quantite, 'description' => $p->description,
                 'declaree' => $p->created_at->format('Y-m-d H:i:s'),
                 'resolue' => $p->resolue_at?->format('Y-m-d H:i:s'),
-            ]) : [],
+            ]),
         ]);
     }
 
@@ -74,8 +87,15 @@ class EquipementController extends Controller
             $debut = $fin = null;
         }
 
+        $dispo = $equipement->quantiteDisponible($debut, $fin, $request->integer('exclure') ?: null);
+
+        // Le demandeur reçoit seulement « possible / impossible » pour la quantité demandée : jamais de chiffres de stock.
+        if ($request->user()->role !== User::GESTIONNAIRE) {
+            return response()->json(['possible' => $dispo >= max(1, $request->integer('quantite', 1))]);
+        }
+
         return response()->json([
-            'disponible' => $equipement->quantiteDisponible($debut, $fin, $request->integer('exclure') ?: null),
+            'disponible' => $dispo,
             'total' => $equipement->quantite_totale,
             'en_panne' => $equipement->quantiteEnPanne(),
         ]);

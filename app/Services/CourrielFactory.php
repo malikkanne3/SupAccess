@@ -1,0 +1,578 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Equipement;
+use App\Models\Reservation;
+use App\Models\User;
+use Carbon\Carbon;
+use Illuminate\Support\Collection;
+
+/**
+ * Contenu de chaque e-mail de SupAccess. Aucune requête ici : tout ce qu'il faut est passé en paramètre,
+ * ce qui permet aussi de prévisualiser les mails (php artisan mails:apercu).
+ * Chaque méthode renvoie un tableau lu par resources/views/emails/supaccess.blade.php.
+ */
+class CourrielFactory
+{
+    private const TONS_IA = ['ACCEPTER' => 'green', 'REFUSER' => 'red', 'ALTERNATIVE' => 'purple', 'ATTENTION' => 'gold'];
+
+    /* ------------------------------------------------------------------ Outils */
+
+    /** « vendredi 20 novembre 2026, 17h30 » : pour les phrases. */
+    private static function date(Carbon $d): string
+    {
+        return $d->copy()->locale('fr')->translatedFormat('l j F Y, H\hi');
+    }
+
+    /** Même date avec une majuscule : pour les tableaux. */
+    private static function dateMaj(Carbon $d): string
+    {
+        return ucfirst(self::date($d));
+    }
+
+    private static function duree(Carbon $a, Carbon $b): string
+    {
+        $minutes = (int) floor(abs($a->diffInMinutes($b)));
+        $j = intdiv($minutes, 1440);
+        $h = intdiv($minutes % 1440, 60);
+        $m = $minutes % 60;
+
+        $parts = [];
+        if ($j > 0) {
+            $parts[] = $j.' jour'.($j > 1 ? 's' : '');
+        }
+        if ($h > 0) {
+            $parts[] = $h.' h';
+        }
+        if ($m > 0 && $j === 0) {
+            $parts[] = $m.' min';
+        }
+
+        return $parts ? implode(' ', $parts) : 'moins d\'une minute';
+    }
+
+    private static function ref(Reservation $r): string
+    {
+        return 'RES-'.str_pad((string) $r->id, 5, '0', STR_PAD_LEFT);
+    }
+
+    private static function prenom(User $u): string
+    {
+        return explode(' ', trim($u->name))[0] ?? $u->name;
+    }
+
+    /** Lignes « détails » d'une réservation, communes à presque tous les mails. */
+    private static function lignes(Reservation $r, bool $motif = true): array
+    {
+        $e = $r->equipement;
+        $lignes = [
+            ['Référence', self::ref($r)],
+            ['Équipement', $e->nom],
+            ['Catégorie', $e->categorie?->nom ?? 'Non classé'],
+            ['Quantité', (string) $r->quantite],
+            ['Début de la période', self::dateMaj($r->date_debut)],
+            ['Fin de la période', self::dateMaj($r->date_fin)],
+            ['Durée', self::duree($r->date_debut, $r->date_fin)],
+        ];
+        if ($motif && $r->motif) {
+            $lignes[] = ['Motif de la demande', $r->motif];
+        }
+
+        return $lignes;
+    }
+
+    /* ------------------------------------------------------------------ Demandeur */
+
+    /** Après la création du compte. */
+    public static function bienvenue(User $u, int $limite, int $dureeMax): array
+    {
+        $regles = [];
+        if ($limite > 0) {
+            $regles[] = "Vous pouvez avoir {$limite} réservation(s) active(s) en même temps.";
+        }
+        if ($dureeMax > 0) {
+            $regles[] = "Un emprunt dure {$dureeMax} jour(s) au maximum.";
+        }
+        $regles[] = 'Une demande en attente peut être modifiée ou annulée tant que le gestionnaire ne l\'a pas traitée.';
+        $regles[] = 'SupAccess vérifie la disponibilité pour vous : une même unité ne peut jamais être réservée deux fois sur la même période.';
+        $regles[] = 'Un équipement non rendu à la date de fin déclenche des rappels ; après 3 jours de retard, votre compte est désactivé automatiquement et l\'administration est alertée.';
+
+        return [
+            'objet' => 'Bienvenue sur SupAccess, '.self::prenom($u).' !',
+            'preheader' => 'Votre compte est prêt : parcourez le catalogue et faites votre première réservation.',
+            'etiquette' => 'Bienvenue',
+            'titre' => 'Votre compte est prêt',
+            'badge' => ['texte' => 'Compte activé', 'ton' => 'green'],
+            'intro' => [
+                'Votre compte SupAccess vient d\'être créé. Vous pouvez dès maintenant parcourir le catalogue d\'équipements de SUPDECO Dakar et réserver le matériel dont vous avez besoin pour vos cours, vos projets et vos événements.',
+                'Voici l\'essentiel pour bien démarrer.',
+            ],
+            'sections' => [
+                ['titre' => 'Votre compte', 'lignes' => [
+                    ['Nom', $u->name],
+                    ['Adresse e-mail', $u->email],
+                    ['Service / filière', $u->service ?: 'Non renseigné'],
+                    ['Profil', 'Demandeur'],
+                    ['Créé le', self::dateMaj($u->created_at ?? now())],
+                ]],
+                ['titre' => 'Comment ça marche', 'type' => 'etapes', 'etapes' => [
+                    ['Choisissez un équipement', 'Parcourez le catalogue et sélectionnez le matériel qui vous convient.'],
+                    ['Envoyez votre demande', 'Indiquez la quantité, les dates de début et de fin, et le motif de l\'emprunt.'],
+                    ['Attendez la décision', 'Le gestionnaire examine votre demande. Vous êtes prévenu par e-mail et dans l\'application : acceptation, refus, ou proposition d\'un autre équipement.'],
+                    ['Récupérez puis rendez le matériel', 'Récupérez l\'équipement auprès du gestionnaire au début de la période et rapportez-le à la fin. Il compte dans votre limite tant qu\'il n\'est pas marqué comme rendu.'],
+                ]],
+                ['titre' => 'Les règles à connaître', 'type' => 'puces', 'puces' => $regles],
+            ],
+            'cta' => ['texte' => 'Parcourir les équipements', 'url' => url('/equipements')],
+            'note' => 'Astuce : retrouvez vos réservations, votre calendrier et vos notifications depuis le menu de l\'application.',
+        ];
+    }
+
+    /** Le demandeur vient de déposer une demande. */
+    public static function demandeEnregistree(Reservation $r, int $actives, int $limite): array
+    {
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Demande enregistrée : {$e->nom} (".self::ref($r).')',
+            'preheader' => "Votre demande pour {$e->nom} est transmise au gestionnaire.",
+            'etiquette' => 'Demande enregistrée',
+            'titre' => 'Nous avons bien reçu votre demande',
+            'badge' => ['texte' => 'En attente de validation', 'ton' => 'gold'],
+            'intro' => [
+                "Votre demande de réservation pour « {$e->nom} » a été enregistrée le ".self::date($r->created_at ?? now()).'. Elle est transmise au gestionnaire du matériel, qui l\'examinera prochainement.',
+            ],
+            'sections' => [
+                ['titre' => 'Récapitulatif de votre demande', 'lignes' => self::lignes($r)],
+                ['titre' => 'Et maintenant ?', 'type' => 'etapes', 'etapes' => [
+                    ['Examen par le gestionnaire', 'Il vérifie la disponibilité du matériel sur la période demandée.'],
+                    ['Décision', 'Vous recevez un e-mail dès qu\'il accepte, refuse ou vous propose un autre équipement.'],
+                    ['Récupération du matériel', 'Si la demande est acceptée, présentez-vous auprès du gestionnaire au début de la période.'],
+                ]],
+            ],
+            'cta' => ['texte' => 'Suivre ma demande', 'url' => url('/mes-reservations')],
+            'note' => 'Vous pouvez modifier ou annuler cette demande depuis « Mes réservations » tant qu\'elle n\'a pas été traitée.'
+                .($limite > 0 ? " Réservations actives : {$actives} sur {$limite} (cette demande comprise)." : ''),
+        ];
+    }
+
+    /** Réservation acceptée. */
+    public static function acceptee(Reservation $r, ?User $g): array
+    {
+        $e = $r->equipement;
+        $par = $g ? $g->name : 'Le gestionnaire';
+
+        return [
+            'objet' => "Réservation acceptée : {$e->nom}",
+            'preheader' => "Bonne nouvelle : {$e->nom} est réservé pour vous.",
+            'etiquette' => 'Réservation acceptée',
+            'titre' => 'Bonne nouvelle, votre demande est acceptée',
+            'badge' => ['texte' => 'Acceptée', 'ton' => 'green'],
+            'intro' => [
+                "{$par} a accepté votre réservation de « {$e->nom} » ×{$r->quantite}, du ".self::date($r->date_debut).' au '.self::date($r->date_fin).'.',
+            ],
+            'alerte' => [
+                'ton' => 'green',
+                'titre' => 'Le matériel est réservé pour vous',
+                'texte' => 'Présentez-vous auprès du gestionnaire au début de la période pour récupérer l\'équipement.',
+            ],
+            'sections' => [
+                ['titre' => 'Détails de la réservation', 'lignes' => array_merge(self::lignes($r), [['Traitée par', $par]])],
+                ['titre' => 'À retenir', 'type' => 'puces', 'puces' => [
+                    'Récupérez l\'équipement auprès du gestionnaire à partir du '.self::date($r->date_debut).'.',
+                    'Prenez-en soin et signalez immédiatement tout problème au gestionnaire.',
+                    'Rapportez-le au plus tard le '.self::date($r->date_fin).' : à cette date la réservation passe automatiquement en « Terminée » et vous recevez un rappel.',
+                    'Tant que le gestionnaire ne l\'a pas marqué comme rendu, l\'équipement compte dans votre limite de réservations actives.',
+                    'Vous pouvez annuler cette réservation depuis « Mes réservations » tant que la période n\'a pas commencé.',
+                ]],
+            ],
+            'cta' => ['texte' => 'Voir ma réservation', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    /** Demande refusée, ou réservation déjà acceptée puis annulée par le gestionnaire. */
+    public static function refusee(Reservation $r, ?User $g, string $raison, bool $annulation = false): array
+    {
+        $e = $r->equipement;
+        $par = $g ? $g->name : 'Le gestionnaire';
+
+        return [
+            'objet' => ($annulation ? 'Réservation annulée' : 'Demande refusée')." : {$e->nom}",
+            'preheader' => "Motif : {$raison}",
+            'etiquette' => $annulation ? 'Réservation annulée' : 'Demande refusée',
+            'titre' => $annulation ? 'Votre réservation a été annulée' : 'Votre demande n\'a pas pu être acceptée',
+            'badge' => ['texte' => $annulation ? 'Annulée' : 'Refusée', 'ton' => 'red'],
+            'intro' => [
+                $annulation
+                    ? "{$par} a dû annuler votre réservation de « {$e->nom} » ×{$r->quantite}, qui avait pourtant été acceptée."
+                    : "{$par} n'a pas pu donner suite à votre demande de réservation de « {$e->nom} » ×{$r->quantite}.",
+            ],
+            'alerte' => ['ton' => 'red', 'titre' => 'Motif communiqué par le gestionnaire', 'texte' => $raison],
+            'sections' => [
+                ['titre' => 'Rappel de la demande', 'lignes' => self::lignes($r)],
+                ['titre' => 'Et maintenant ?', 'type' => 'puces', 'puces' => [
+                    'Vous pouvez déposer une nouvelle demande pour d\'autres dates ou une quantité différente.',
+                    'Un équipement équivalent est peut-être disponible : consultez le catalogue.',
+                    'Cette réservation ne compte plus dans votre limite de réservations actives.',
+                    'Pour toute question, rapprochez-vous du gestionnaire du matériel.',
+                ]],
+            ],
+            'cta' => ['texte' => 'Parcourir les équipements', 'url' => url('/equipements')],
+        ];
+    }
+
+    /** Le gestionnaire propose un autre équipement. */
+    public static function alternative(Reservation $r, Equipement $alt, ?User $g): array
+    {
+        $e = $r->equipement;
+        $par = $g ? $g->name : 'Le gestionnaire';
+        $lignes = [
+            ['Référence', self::ref($r)],
+            ['Équipement demandé', $e->nom],
+            ['Équipement proposé', $alt->nom],
+            ['Catégorie proposée', $alt->categorie?->nom ?? 'Non classé'],
+            ['Quantité', (string) $r->quantite],
+            ['Début de la période', self::dateMaj($r->date_debut)],
+            ['Fin de la période', self::dateMaj($r->date_fin)],
+            ['Proposé par', $par],
+        ];
+        if ($alt->description) {
+            $lignes[] = ['À propos de l\'alternative', mb_strimwidth($alt->description, 0, 220, '…')];
+        }
+
+        return [
+            'objet' => "Une alternative vous est proposée : {$alt->nom}",
+            'preheader' => "{$par} vous propose « {$alt->nom} » à la place de « {$e->nom} ». Votre réponse est attendue.",
+            'etiquette' => 'Alternative proposée',
+            'titre' => 'Un autre équipement vous est proposé',
+            'badge' => ['texte' => 'Votre réponse est attendue', 'ton' => 'purple'],
+            'intro' => [
+                "{$par} vous propose « {$alt->nom} » à la place de « {$e->nom} » pour votre réservation, sur les mêmes dates.",
+                'Vous restez libre d\'accepter ou de refuser cette proposition.',
+            ],
+            'alerte' => [
+                'ton' => 'amber',
+                'titre' => 'Répondez avant la fin de la période',
+                'texte' => 'Sans réponse de votre part, la demande expirera automatiquement le '.self::date($r->date_fin).'.',
+            ],
+            'sections' => [
+                ['titre' => 'Votre réservation et la proposition', 'lignes' => $lignes],
+                ['titre' => 'Comment répondre ?', 'type' => 'etapes', 'etapes' => [
+                    ['Ouvrez « Mes réservations »', 'Cette réservation y est signalée avec la proposition du gestionnaire.'],
+                    ['Acceptez', "La réservation est confirmée avec « {$alt->nom} »."],
+                    ['Ou refusez', 'La réservation est alors annulée ; vous pourrez faire une nouvelle demande.'],
+                ]],
+            ],
+            'cta' => ['texte' => 'Répondre à la proposition', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    /**
+     * Panne qui touche une réservation acceptée. Le demandeur ne voit jamais les pannes ni les stocks :
+     * le mail parle d'« incident technique » sans détail.
+     */
+    public static function panneDemandeur(Reservation $r): array
+    {
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Important : votre réservation de {$e->nom} est impactée",
+            'preheader' => 'Un incident technique touche le matériel que vous avez réservé.',
+            'etiquette' => 'Réservation impactée',
+            'titre' => 'Un incident touche votre réservation',
+            'badge' => ['texte' => 'Traitement en cours par le gestionnaire', 'ton' => 'amber'],
+            'intro' => [
+                "Un incident technique est survenu sur le matériel que vous avez réservé (« {$e->nom} »). Il se peut qu'il ne soit plus disponible dans la quantité prévue sur votre période.",
+                'Le gestionnaire est prévenu et va traiter votre réservation.',
+            ],
+            'alerte' => [
+                'ton' => 'amber',
+                'titre' => 'Ce qui peut se passer',
+                'texte' => 'Le gestionnaire peut vous proposer un autre équipement (vous recevrez alors un e-mail et pourrez accepter ou refuser), ou, à défaut, annuler la réservation en vous indiquant le motif.',
+            ],
+            'sections' => [
+                ['titre' => 'Votre réservation', 'lignes' => self::lignes($r)],
+                ['titre' => 'Ce que vous devez faire', 'type' => 'puces', 'puces' => [
+                    'Aucune démarche urgente : vous serez prévenu(e) de la décision par e-mail.',
+                    'Surveillez vos notifications dans SupAccess.',
+                    'Avant de venir récupérer le matériel, vérifiez l\'état de votre réservation dans « Mes réservations ».',
+                ]],
+            ],
+            'cta' => ['texte' => 'Voir ma réservation', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    /** La période est terminée : il faut rendre le matériel. */
+    public static function rappelRetour(Reservation $r): array
+    {
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Il est temps de rendre : {$e->nom}",
+            'preheader' => "Votre réservation de {$e->nom} est terminée : merci de rapporter le matériel.",
+            'etiquette' => 'Retour du matériel',
+            'titre' => 'Votre période de réservation est terminée',
+            'badge' => ['texte' => 'À rendre au gestionnaire', 'ton' => 'amber'],
+            'intro' => [
+                "Votre réservation de « {$e->nom} » ×{$r->quantite} s'est terminée le ".self::date($r->date_fin).'. Merci de rapporter l\'équipement au gestionnaire du matériel, qui le marquera comme rendu.',
+            ],
+            'alerte' => [
+                'ton' => 'amber',
+                'titre' => 'Pourquoi rapporter le matériel rapidement ?',
+                'texte' => 'Tant que l\'équipement n\'est pas marqué comme rendu, il continue de compter dans votre limite de réservations actives et reste indisponible pour les autres étudiants. Après 3 jours sans retour, votre compte est automatiquement désactivé et l\'administration est alertée.',
+            ],
+            'sections' => [
+                ['titre' => 'Matériel à rendre', 'lignes' => self::lignes($r, false)],
+                ['titre' => 'Comment rendre le matériel', 'type' => 'etapes', 'etapes' => [
+                    ['Rassemblez tout', 'Équipement, câbles, chargeurs, housses et autres accessoires remis avec lui.'],
+                    ['Rapportez-le au gestionnaire', 'Présentez-vous auprès du gestionnaire du matériel.'],
+                    ['Retour enregistré', 'Le gestionnaire vérifie l\'équipement et le marque comme rendu ; vous en êtes informé dans l\'application.'],
+                ]],
+            ],
+            'cta' => ['texte' => 'Voir mes réservations', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    /** Relance du gestionnaire pour un équipement non rendu. */
+    public static function relance(Reservation $r, ?User $g): array
+    {
+        $e = $r->equipement;
+        $par = $g ? $g->name : 'Le gestionnaire';
+        $retard = self::duree($r->date_fin, now());
+
+        return [
+            'objet' => "Rappel : {$e->nom} n'a pas encore été rendu",
+            'preheader' => "Retard de {$retard} : merci de rapporter {$e->nom} au gestionnaire.",
+            'etiquette' => 'Relance du gestionnaire',
+            'titre' => 'Merci de rapporter le matériel',
+            'badge' => ['texte' => "Retard de {$retard}", 'ton' => 'red'],
+            'intro' => [
+                "{$par} vous relance : « {$e->nom} » ×{$r->quantite} devait être rendu le ".self::date($r->date_fin)." et n'a pas encore été enregistré comme rendu. Le retard est actuellement de {$retard}.",
+            ],
+            'alerte' => [
+                'ton' => 'red',
+                'titre' => 'Retour attendu dès que possible',
+                'texte' => 'Merci de rapporter l\'équipement au gestionnaire sans tarder. Si vous l\'avez déjà rendu, rapprochez-vous du gestionnaire pour qu\'il enregistre le retour.',
+            ],
+            'sections' => [
+                ['titre' => 'Matériel concerné', 'lignes' => array_merge(self::lignes($r, false), [['Relance envoyée par', $par]])],
+                ['titre' => 'Conséquences d\'un retard', 'type' => 'puces', 'puces' => [
+                    'L\'équipement compte toujours dans votre limite de réservations actives : vous ne pourrez peut-être pas faire de nouvelle demande.',
+                    'Un retour tardif est pris en compte par l\'IA d\'aide à la décision lors de vos prochaines demandes.',
+                    'Après 3 jours de retard, votre compte est désactivé automatiquement et l\'administration est alertée.',
+                ]],
+            ],
+            'cta' => ['texte' => 'Voir mes réservations', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    /** Compte désactivé automatiquement par l'IA après 3 jours de retard. */
+    public static function compteDesactive(Reservation $r): array
+    {
+        $e = $r->equipement;
+        $retard = self::duree($r->date_fin, now());
+
+        return [
+            'objet' => 'Votre compte SupAccess a été désactivé',
+            'preheader' => "{$e->nom} n'a pas été rendu depuis {$retard} : votre compte est désactivé.",
+            'etiquette' => 'Compte désactivé',
+            'titre' => 'Votre compte a été désactivé',
+            'badge' => ['texte' => 'Compte désactivé', 'ton' => 'red'],
+            'intro' => [
+                "« {$e->nom} » ×{$r->quantite}, réservé jusqu'au ".self::date($r->date_fin).", n'a pas été rendu depuis {$retard}.",
+                'Conformément aux règles de SupAccess, le système d\'aide à la décision (IA) a désactivé automatiquement votre compte après 3 jours de retard.',
+            ],
+            'alerte' => [
+                'ton' => 'red',
+                'titre' => 'Pour retrouver l\'accès à votre compte',
+                'texte' => 'Rapportez l\'équipement au gestionnaire, puis contactez la direction pour demander la réactivation de votre compte.',
+            ],
+            'sections' => [
+                ['titre' => 'Matériel non rendu', 'lignes' => array_merge(self::lignes($r, false), [['Retard', $retard]])],
+                ['titre' => 'Ce que cela change', 'type' => 'puces', 'puces' => [
+                    'Vous ne pouvez plus vous connecter à SupAccess ni déposer de demande.',
+                    'Rendre le matériel et réactiver le compte sont deux étapes distinctes : la réactivation est décidée par la direction.',
+                ]],
+            ],
+            'note' => 'Si vous pensez qu\'il s\'agit d\'une erreur (matériel déjà rendu), contactez le gestionnaire ou la direction.',
+        ];
+    }
+
+    /* ------------------------------------------------------------------ Gestionnaire */
+
+    /**
+     * Nouvelle demande, avec la recommandation de l'IA.
+     *
+     * @param  array  $ia  résultat de RecommendationService::analyser() (type, contenu, alternative_id)
+     * @param  array  $historique  ['total' => int, 'rendues' => int, 'retards' => int]
+     */
+    public static function nouvelleDemande(Reservation $r, array $ia, ?string $alternativeNom, int $dispo, int $stockTotal, array $historique): array
+    {
+        $e = $r->equipement;
+        $d = $r->demandeur;
+        $libelle = RecommendationService::LIBELLES[$ia['type']] ?? $ia['type'];
+
+        return [
+            'objet' => "Nouvelle demande : {$e->nom} ×{$r->quantite} — {$d->name} (IA : {$libelle})",
+            'preheader' => "{$d->name} souhaite réserver {$e->nom}. Recommandation de l'IA : {$libelle}.",
+            'etiquette' => 'Nouvelle demande à traiter',
+            'titre' => "{$d->name} souhaite réserver {$e->nom}",
+            'badge' => ['texte' => 'En attente de votre décision', 'ton' => 'gold'],
+            'intro' => [
+                'Une nouvelle demande vient d\'être déposée et attend votre décision. Vous trouverez ci-dessous tous les éléments pour la traiter, ainsi que la recommandation de l\'IA.',
+            ],
+            'ia' => [
+                'ton' => self::TONS_IA[$ia['type']] ?? 'blue',
+                'libelle' => $libelle,
+                'contenu' => $ia['contenu'],
+                'alternative' => $alternativeNom,
+                'analyse' => [
+                    ['Disponibilité sur la période', "{$dispo} sur {$stockTotal} unité(s)"],
+                    ['Quantité demandée', (string) $r->quantite],
+                    ['Historique du demandeur', "{$historique['total']} réservation(s), {$historique['rendues']} rendue(s)"],
+                    ['Retours tardifs', (string) $historique['retards']],
+                ],
+            ],
+            'sections' => [
+                ['titre' => 'Le demandeur', 'lignes' => [
+                    ['Nom', $d->name],
+                    ['Adresse e-mail', $d->email],
+                    ['Service / filière', $d->service ?: 'Non renseigné'],
+                ]],
+                ['titre' => 'La demande', 'lignes' => array_merge(self::lignes($r), [['Reçue le', self::dateMaj($r->created_at ?? now())]])],
+                ['titre' => 'Vos options', 'type' => 'puces', 'puces' => [
+                    'Accepter : le matériel est réservé pour la période et le demandeur est prévenu.',
+                    'Refuser : indiquez un motif, il sera communiqué au demandeur.',
+                    'Proposer une alternative : un autre équipement libre sur la période, que le demandeur confirme ou refuse.',
+                ]],
+            ],
+            'cta' => ['texte' => 'Traiter la demande', 'url' => url('/demandes')],
+            'note' => 'Les demandes en attente sont classées de la plus ancienne à la plus récente dans la page « Demandes ».',
+        ];
+    }
+
+    /**
+     * Panne déclarée avec des réservations acceptées impactées.
+     *
+     * @param  Collection<int, Reservation>  $impactees
+     */
+    public static function panneGestionnaire(Equipement $e, int $quantite, string $description, Collection $impactees, int $recentes): array
+    {
+        $lignesImpact = $impactees->take(10)->map(fn (Reservation $r) => [
+            $r->demandeur->name.($r->demandeur->service ? " ({$r->demandeur->service})" : ''),
+            "×{$r->quantite}, du ".self::date($r->date_debut).' au '.self::date($r->date_fin),
+        ])->values()->all();
+        if ($impactees->count() > 10) {
+            $lignesImpact[] = ['Et aussi', ($impactees->count() - 10).' autre(s) réservation(s)'];
+        }
+
+        $mail = [
+            'objet' => "Panne sur {$e->nom} : {$impactees->count()} réservation(s) impactée(s)",
+            'preheader' => 'Des réservations acceptées ne sont plus couvertes par le stock : à traiter.',
+            'etiquette' => 'Panne déclarée',
+            'titre' => "Panne sur {$e->nom}",
+            'badge' => ['texte' => "{$impactees->count()} réservation(s) à traiter", 'ton' => 'red'],
+            'intro' => [
+                'Une panne vient d\'être déclarée. Le stock disponible ne couvre plus certaines réservations déjà acceptées : le demandeur concerné a été prévenu qu\'un traitement est en cours.',
+            ],
+            'sections' => [
+                ['titre' => 'La panne', 'lignes' => [
+                    ['Équipement', $e->nom],
+                    ['Unités en panne', (string) $quantite],
+                    ['Description', $description],
+                    ['Stock total', (string) $e->quantite_totale],
+                ]],
+                ['titre' => 'Réservations impactées', 'lignes' => $lignesImpact],
+                ['titre' => 'Que faire ?', 'type' => 'puces', 'puces' => [
+                    'Proposer un autre équipement libre sur la même période (le demandeur confirme ou refuse).',
+                    'Ou annuler la réservation en indiquant un motif.',
+                    'Marquer la panne comme résolue dès que l\'équipement est réparé : le stock redevient disponible.',
+                ]],
+            ],
+            'cta' => ['texte' => 'Traiter les réservations impactées', 'url' => url('/demandes?vue=cours')],
+        ];
+
+        if ($recentes >= 3) {
+            $mail['alerte'] = [
+                'ton' => 'amber',
+                'titre' => 'Panne récurrente',
+                'texte' => "« {$e->nom} » est tombé en panne {$recentes} fois en 60 jours. Envisagez un remplacement.",
+            ];
+        }
+
+        return $mail;
+    }
+
+    /* ------------------------------------------------------------------ Administrateur */
+
+    /** Équipement non rendu 3 jours après la fin de la réservation. */
+    public static function retardAdmin(Reservation $r, int $autresRetards, bool $desactiveAuto = false): array
+    {
+        $e = $r->equipement;
+        $d = $r->demandeur;
+        $retard = self::duree($r->date_fin, now());
+
+        return [
+            'objet' => "Alerte retard : {$e->nom} non rendu depuis {$retard}",
+            'preheader' => "{$d->name} n'a pas rendu {$e->nom} (retard de {$retard}).",
+            'etiquette' => 'Alerte administration',
+            'titre' => 'Un équipement n\'a pas été rendu après 3 jours',
+            'badge' => ['texte' => "Retard de {$retard}", 'ton' => 'red'],
+            'intro' => [
+                "{$d->name} n'a toujours pas rendu « {$e->nom} » ×{$r->quantite}, alors que la réservation s'est terminée le ".self::date($r->date_fin).'. Le retard dépasse désormais 3 jours.',
+            ],
+            'sections' => [
+                ['titre' => 'Le demandeur', 'lignes' => [
+                    ['Nom', $d->name],
+                    ['Adresse e-mail', $d->email],
+                    ['Service / filière', $d->service ?: 'Non renseigné'],
+                    ['Compte', $desactiveAuto ? 'Désactivé automatiquement par l\'IA' : ($d->actif ? 'Actif' : 'Désactivé')],
+                ]],
+                ['titre' => 'La réservation en retard', 'lignes' => array_merge(self::lignes($r, false), [
+                    ['Retard', $retard],
+                    ['Gestionnaire en charge', $r->gestionnaire?->name ?? 'Non renseigné'],
+                ])],
+                ['titre' => 'Contexte', 'lignes' => [
+                    ['Autres retours en attente', (string) $autresRetards],
+                ]],
+                ['titre' => 'Actions possibles', 'type' => 'puces', 'puces' => [
+                    "Contacter le demandeur à l'adresse {$d->email}.",
+                    'Demander au gestionnaire de relancer le demandeur depuis la page « Demandes », vue « Retours attendus ».',
+                    ($desactiveAuto || ! $d->actif)
+                        ? 'Réactiver le compte depuis « Utilisateurs » une fois le matériel rendu.'
+                        : 'Désactiver le compte depuis « Utilisateurs » si la situation l\'exige.',
+                ]],
+            ],
+            'cta' => ['texte' => 'Gérer les utilisateurs', 'url' => url('/admin/utilisateurs')],
+            'note' => 'Cette alerte n\'est envoyée qu\'une seule fois par réservation.',
+        ] + ($desactiveAuto ? ['alerte' => [
+            'ton' => 'red',
+            'titre' => 'Compte désactivé automatiquement',
+            'texte' => "L'IA a désactivé le compte de {$d->name} : l'équipement n'est pas rendu après 3 jours. Le demandeur en a été informé par e-mail. La réactivation reste votre décision, depuis la page « Utilisateurs ».",
+        ]] : []);
+    }
+
+    /* ------------------------------------------------------------------ Message générique */
+
+    /** Pour les notifications sans mise en page dédiée : même charte, texte du message. */
+    public static function generique(string $message, string $type = 'info', ?string $lien = null): array
+    {
+        [$etiquette, $ton] = match ($type) {
+            'success' => ['Bonne nouvelle', 'green'],
+            'warning' => ['À noter', 'amber'],
+            'danger' => ['Important', 'red'],
+            default => ['Information', 'blue'],
+        };
+
+        return [
+            'objet' => 'SupAccess : '.mb_strimwidth($message, 0, 80, '…'),
+            'preheader' => mb_strimwidth($message, 0, 110, '…'),
+            'etiquette' => $etiquette,
+            'titre' => 'Nouvelle notification',
+            'intro' => [],
+            'alerte' => ['ton' => $ton, 'texte' => $message],
+            'cta' => $lien ? ['texte' => 'Ouvrir SupAccess', 'url' => url($lien)] : null,
+        ];
+    }
+}

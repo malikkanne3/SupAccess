@@ -1,18 +1,48 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import Icon from '../../Components/Icon.vue';
 import Modal from '../../Components/Modal.vue';
 import StatusBadge from '../../Components/StatusBadge.vue';
-import { fmtRange, fmtDT } from '../../utils';
+import SearchBox from '../../Components/SearchBox.vue';
+import FilterChips from '../../Components/FilterChips.vue';
+import { fmtDT, fmtRange, norm, parse, restant } from '../../utils';
 
 const props = defineProps({ reservations: Array, limite: Number, actives: Number });
-const onglet = ref('cours');
-const aAnnuler = ref(null);
 const ENCOURS = ['EN_ATTENTE', 'ACCEPTEE', 'TERMINEE', 'ALTERNATIVE'];
+const LIBELLES = { EN_ATTENTE: 'En attente', ACCEPTEE: 'Acceptées', TERMINEE: 'À rendre', ALTERNATIVE: 'Alternatives', RENDUE: 'Rendues', REFUSEE: 'Refusées', ANNULEE: 'Annulées' };
 
-const liste = computed(() => props.reservations.filter((r) => (onglet.value === 'cours' ? ENCOURS.includes(r.statut) : !ENCOURS.includes(r.statut))));
+// Les liens du tableau de bord arrivent ici avec ?statut=… ou ?onglet=… : on les respecte.
+const url = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+const statutInitial = LIBELLES[url.get('statut')] ? url.get('statut') : '';
+const onglet = ref(url.get('onglet') === 'historique' || (statutInitial && !ENCOURS.includes(statutInitial)) ? 'historique' : 'cours');
+const statut = ref(statutInitial);
+const q = ref('');
+const tri = ref('proche');
+const aAnnuler = ref(null);
+
+const base = computed(() => props.reservations.filter((r) => (onglet.value === 'cours') === ENCOURS.includes(r.statut)));
 const nbCours = computed(() => props.reservations.filter((r) => ENCOURS.includes(r.statut)).length);
+const nbHisto = computed(() => props.reservations.length - nbCours.value);
+const statutsOnglet = computed(() => (onglet.value === 'cours' ? ENCOURS : ['RENDUE', 'REFUSEE', 'ANNULEE']));
+
+const pastilles = computed(() => [
+    { value: '', label: 'Toutes', count: base.value.length },
+    ...statutsOnglet.value.map((s) => ({ value: s, label: LIBELLES[s], count: base.value.filter((r) => r.statut === s).length, alerte: s === 'TERMINEE' })).filter((p) => p.count > 0 || p.value === statut.value),
+]);
+
+const liste = computed(() => {
+    const mot = norm(q.value.trim());
+    const l = base.value
+        .filter((r) => !statut.value || r.statut === statut.value)
+        .filter((r) => !mot || norm(`${r.equipement.nom} ${r.motif} ${r.motif_refus || ''}`).includes(mot));
+    const sens = (tri.value === 'proche') === (onglet.value === 'cours') ? 1 : -1;
+    return [...l].sort((a, b) => sens * (parse(a.date_debut) - parse(b.date_debut)));
+});
+
+watch(onglet, () => { if (statut.value && !statutsOnglet.value.includes(statut.value)) statut.value = ''; tri.value = onglet.value === 'cours' ? 'proche' : 'recent'; });
+const filtre = computed(() => !!(q.value || statut.value));
+const reinitialiser = () => { q.value = ''; statut.value = ''; };
 
 const annuler = () => router.post(`/reservations/${aAnnuler.value.id}/annuler`, {}, { preserveScroll: true, onFinish: () => (aAnnuler.value = null) });
 const repondre = (r, accepte) => router.post(`/reservations/${r.id}/alternative`, { accepte }, { preserveScroll: true });
@@ -27,17 +57,34 @@ const repondre = (r, accepte) => router.post(`/reservations/${r.id}/alternative`
 
     <div class="tabs">
         <button :class="{ on: onglet === 'cours' }" @click="onglet = 'cours'">En cours <em>{{ nbCours }}</em></button>
-        <button :class="{ on: onglet === 'historique' }" @click="onglet = 'historique'">Historique</button>
+        <button :class="{ on: onglet === 'historique' }" @click="onglet = 'historique'">Historique <em v-if="nbHisto">{{ nbHisto }}</em></button>
     </div>
 
-    <div v-if="!liste.length" class="empty card">
+    <template v-if="base.length">
+        <div class="fbar">
+            <SearchBox v-model="q" placeholder="Rechercher un équipement ou un motif" label="Rechercher dans mes réservations" />
+            <select v-model="tri" class="in" aria-label="Trier">
+                <option value="proche">{{ onglet === 'cours' ? 'Les plus proches d\'abord' : 'Les plus anciennes d\'abord' }}</option>
+                <option value="recent">{{ onglet === 'cours' ? 'Les plus lointaines d\'abord' : 'Les plus récentes d\'abord' }}</option>
+            </select>
+        </div>
+        <FilterChips v-if="pastilles.length > 2" v-model="statut" :options="pastilles" label="Filtrer par statut" />
+        <div v-if="filtre" class="rcount"><span><b>{{ liste.length }}</b> résultat(s)</span><button type="button" @click="reinitialiser">Réinitialiser les filtres</button></div>
+    </template>
+
+    <div v-if="!base.length" class="empty card">
         <Icon name="clipboard" :size="40" /><b>{{ onglet === 'cours' ? 'Aucune réservation en cours' : "Pas encore d'historique" }}</b>
         {{ onglet === 'cours' ? 'Réservez un équipement pour le retrouver ici.' : 'Les réservations terminées, refusées ou annulées apparaîtront ici.' }}
+        <div v-if="onglet === 'cours'" class="mt-s"><Link href="/equipements" class="btn btn-sm">Parcourir les équipements</Link></div>
     </div>
+    <div v-else-if="!liste.length" class="empty card"><Icon name="search" :size="38" /><b>Aucun résultat</b>Aucune réservation ne correspond à votre recherche.<div class="mt-s"><button class="btn btn-soft btn-sm" @click="reinitialiser">Réinitialiser les filtres</button></div></div>
 
-    <div v-for="r in liste" :key="r.id" class="req" :class="{ warn: r.statut === 'ALTERNATIVE' || r.statut === 'TERMINEE', bad: r.statut === 'REFUSEE' }">
+    <div v-for="(r, i) in liste" :key="r.id" class="req rise" :class="{ warn: r.statut === 'ALTERNATIVE' || r.statut === 'TERMINEE', bad: r.statut === 'REFUSEE' }" :style="{ '--i': i }">
         <div class="req-h">
-            <div><div class="b" style="font-size: 17px">{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div><div class="small muted">{{ fmtRange(r.date_debut, r.date_fin) }}</div></div>
+            <div>
+                <Link :href="`/equipements/${r.equipement.id}`" class="b nm" style="font-size: 17px; display: inline-block">{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></Link>
+                <div class="small muted">{{ fmtRange(r.date_debut, r.date_fin) }}<span v-if="r.statut === 'ACCEPTEE'"> · il reste {{ restant(r.date_fin) }}</span></div>
+            </div>
             <StatusBadge :s="r.statut" />
         </div>
         <div class="small"><span class="muted">Motif :</span> {{ r.motif }}</div>
@@ -57,6 +104,7 @@ const repondre = (r, accepte) => router.post(`/reservations/${r.id}/alternative`
             </template>
             <Link v-if="r.peut_modifier" :href="`/reservations/${r.id}/modifier`" class="btn btn-ghost btn-sm"><Icon name="edit" :size="15" /> Modifier</Link>
             <button v-if="r.peut_annuler" class="btn btn-ghost btn-sm" style="color: var(--red)" @click="aAnnuler = r"><Icon name="x" :size="15" /> Annuler la réservation</button>
+            <Link v-if="['RENDUE', 'REFUSEE', 'ANNULEE'].includes(r.statut)" :href="`/reservations/nouvelle?equipement=${r.equipement.id}`" class="btn btn-soft btn-sm"><Icon name="plus" :size="15" /> Réserver à nouveau</Link>
         </div>
     </div>
 

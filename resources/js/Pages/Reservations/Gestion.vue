@@ -1,13 +1,17 @@
 <script setup>
-import { reactive, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 import Icon from '../../Components/Icon.vue';
 import Modal from '../../Components/Modal.vue';
 import StatusBadge from '../../Components/StatusBadge.vue';
+import Avatar from '../../Components/Avatar.vue';
+import SearchBox from '../../Components/SearchBox.vue';
+import FilterChips from '../../Components/FilterChips.vue';
 import { fmtRange, fmtDT } from '../../utils';
 
-const props = defineProps({ vue: String, reservations: Array, compteurs: Object, q: String });
+const props = defineProps({ vue: String, reservations: Array, compteurs: Object, q: String, statut: String });
 const recherche = ref(props.q || '');
+const filtreStatut = ref(props.statut || '');
 const refus = useForm({ motif_refus: '' });
 const alt = useForm({ equipement_id: '' });
 const cible = ref(null);
@@ -16,8 +20,13 @@ const choix = ref([]);
 const chargement = ref(false);
 
 let t;
-watch(recherche, (v) => { clearTimeout(t); t = setTimeout(() => router.get('/demandes', { vue: props.vue, q: v || undefined }, { preserveState: true, replace: true }), 300); });
-const aller = (v) => router.get('/demandes', { vue: v, q: recherche.value || undefined }, { preserveState: true });
+const requete = (extra = {}) => router.get('/demandes', { vue: props.vue, q: recherche.value || undefined, statut: props.vue === 'toutes' ? filtreStatut.value || undefined : undefined, ...extra }, { preserveState: true, preserveScroll: true, replace: true });
+watch(recherche, () => { clearTimeout(t); t = setTimeout(() => requete(), 300); });
+watch(filtreStatut, () => requete());
+const aller = (v) => { if (v !== 'toutes') filtreStatut.value = ''; requete({ vue: v, statut: v === 'toutes' ? filtreStatut.value || undefined : undefined }); };
+const reinitialiser = () => { recherche.value = ''; filtreStatut.value = ''; };
+const STATUTS = [{ value: '', label: 'Tous' }, { value: 'EN_ATTENTE', label: 'En attente' }, { value: 'ACCEPTEE', label: 'Acceptées' }, { value: 'ALTERNATIVE', label: 'Alternatives' }, { value: 'TERMINEE', label: 'À rendre' }, { value: 'RENDUE', label: 'Rendues' }, { value: 'REFUSEE', label: 'Refusées' }, { value: 'ANNULEE', label: 'Annulées' }];
+const filtres = computed(() => !!(recherche.value || filtreStatut.value));
 
 const action = (r, nom) => router.post(`/demandes/${r.id}/${nom}`, {}, { preserveScroll: true });
 const ouvrirRefus = (r) => { cible.value = r; mode.value = 'refus'; refus.reset(); refus.clearErrors(); };
@@ -42,17 +51,23 @@ const ONGLETS = [['attente', 'En attente'], ['cours', 'En cours'], ['retours', '
     <Head title="Demandes" />
     <div class="ph">
         <div><h1>Demandes de réservation</h1><p>L'IA recommande, vous décidez. Chaque décision notifie le demandeur par e-mail.</p></div>
-        <div class="search" style="min-width: 260px"><Icon name="search" :size="18" /><input v-model="recherche" class="in" placeholder="Demandeur ou équipement" aria-label="Rechercher" /></div>
+    </div>
+
+    <div class="fbar">
+        <SearchBox v-model="recherche" placeholder="Demandeur, e-mail ou équipement" label="Rechercher une demande" />
     </div>
 
     <div class="tabs">
         <button v-for="o in ONGLETS" :key="o[0]" :class="{ on: vue === o[0] }" @click="aller(o[0])">{{ o[1] }} <em v-if="compteurs[o[0]]">{{ compteurs[o[0]] }}</em></button>
     </div>
 
-    <div v-if="!reservations.length" class="empty card"><Icon name="check-circle" :size="40" /><b>Rien à afficher ici</b>Aucune réservation dans cette vue.</div>
+    <FilterChips v-if="vue === 'toutes'" v-model="filtreStatut" :options="STATUTS" label="Filtrer par statut" />
+    <div v-if="filtres" class="rcount"><span><b>{{ reservations.length }}</b> résultat(s)</span><button type="button" @click="reinitialiser">Réinitialiser les filtres</button></div>
+
+    <div v-if="!reservations.length" class="empty card"><Icon name="check-circle" :size="40" /><b>Rien à afficher ici</b>{{ filtres ? 'Aucune demande ne correspond à votre recherche.' : 'Aucune réservation dans cette vue.' }}</div>
 
     <template v-else-if="vue !== 'toutes'">
-        <div v-for="r in reservations" :key="r.id" class="req" :class="{ bad: r.impactee, warn: r.statut === 'TERMINEE' || r.statut === 'ALTERNATIVE' }">
+        <div v-for="(r, i) in reservations" :key="r.id" class="req rise" :style="{ '--i': i }" :class="{ bad: r.impactee, warn: r.statut === 'TERMINEE' || r.statut === 'ALTERNATIVE' }">
             <div class="req-h">
                 <div>
                     <div class="b" style="font-size: 17px">{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
@@ -60,8 +75,14 @@ const ONGLETS = [['attente', 'En attente'], ['cours', 'En cours'], ['retours', '
                 </div>
                 <StatusBadge :s="r.statut" />
             </div>
-            <div class="small"><b>{{ r.demandeur }}</b><span v-if="r.service" class="muted"> ({{ r.service }})</span> <span class="muted">— {{ r.email }}</span></div>
-            <div class="small" style="margin-top: 4px"><span class="muted">Motif :</span> {{ r.motif }}</div>
+            <div class="person" style="margin: 4px 0 10px">
+                <Avatar :photo="r.photo_url" :nom="r.demandeur" :size="48" zoom ring :sous="r.service || r.email" />
+                <div>
+                    <div class="b">{{ r.demandeur }}<span v-if="r.service" class="muted" style="font-weight: 500"> ({{ r.service }})</span></div>
+                    <div class="small muted">{{ r.email }}<span v-if="!r.photo_url"> · aucune photo</span></div>
+                </div>
+            </div>
+            <div class="small"><span class="muted">Motif :</span> {{ r.motif }}</div>
 
             <div v-if="r.impactee" class="banner red mt-s"><Icon name="alert" /><div><b>Réservation impactée par une panne.</b> Le stock ne couvre plus cette demande : annulez-la ou proposez un autre équipement.</div></div>
             <div v-if="r.statut === 'ALTERNATIVE'" class="small mt-s"><Icon name="swap" :size="15" /> Alternative « {{ r.propose?.nom }} » proposée : en attente de la réponse du demandeur.</div>
@@ -91,11 +112,15 @@ const ONGLETS = [['attente', 'En attente'], ['cours', 'En cours'], ['retours', '
     </template>
 
     <div v-else class="tbl-wrap">
-        <table class="tbl">
+        <table class="tbl stack">
             <thead><tr><th>Équipement</th><th>Demandeur</th><th>Période</th><th>Qté</th><th>Statut</th></tr></thead>
             <tbody>
-                <tr v-for="r in reservations" :key="r.id">
-                    <td class="b">{{ r.equipement.nom }}</td><td>{{ r.demandeur }}</td><td>{{ fmtRange(r.date_debut, r.date_fin) }}</td><td>{{ r.quantite }}</td><td><StatusBadge :s="r.statut" /></td>
+                <tr v-for="(r, i) in reservations" :key="r.id" class="rise" :style="{ '--i': i }">
+                    <td class="b main">{{ r.equipement.nom }}</td>
+                    <td data-label="Demandeur"><span class="person"><Avatar :photo="r.photo_url" :nom="r.demandeur" :size="34" zoom :sous="r.email" /><span>{{ r.demandeur }}</span></span></td>
+                    <td data-label="Période">{{ fmtRange(r.date_debut, r.date_fin) }}</td>
+                    <td data-label="Qté">{{ r.quantite }}</td>
+                    <td data-label="Statut"><StatusBadge :s="r.statut" /></td>
                 </tr>
             </tbody>
         </table>

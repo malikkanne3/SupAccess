@@ -19,17 +19,19 @@ class Reservation extends Model
     public const ALTERNATIVE = 'ALTERNATIVE';
 
     /** Comptent dans la limite de réservations actives (tant que l'équipement n'est pas rendu). */
+    public const STATUTS = [self::EN_ATTENTE, self::ACCEPTEE, self::REFUSEE, self::TERMINEE, self::RENDUE, self::ANNULEE, self::ALTERNATIVE];
     public const ACTIVES = [self::EN_ATTENTE, self::ACCEPTEE, self::TERMINEE, self::ALTERNATIVE];
 
     protected $fillable = [
         'equipement_id', 'user_id', 'gestionnaire_id', 'equipement_propose_id', 'quantite',
-        'date_debut', 'date_fin', 'motif', 'statut', 'motif_refus', 'rendu_at',
+        'date_debut', 'date_fin', 'motif', 'statut', 'motif_refus', 'rendu_at', 'alerte_admin_at',
     ];
 
     protected $casts = [
         'date_debut' => 'datetime',
         'date_fin' => 'datetime',
         'rendu_at' => 'datetime',
+        'alerte_admin_at' => 'datetime',
         'quantite' => 'integer',
     ];
 

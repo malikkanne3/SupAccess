@@ -24,6 +24,7 @@ class HandleInertiaRequests extends Middleware
                     'role' => $user->role,
                     'service' => $user->service,
                     'initiales' => $user->initiales,
+                    'photo_url' => $user->photo_url,
                 ] : null,
             ],
             'flash' => fn () => [

@@ -18,27 +18,26 @@ const form = useForm({
     motif: r?.motif || '',
 });
 const dispo = ref(null);
-const equipement = computed(() => props.equipements.find((e) => e.id === Number(form.equipement_id)));
 
 let minuterie;
 async function verifier() {
     if (!form.equipement_id) { dispo.value = null; return; }
-    const p = new URLSearchParams({ debut: form.date_debut, fin: form.date_fin });
+    const p = new URLSearchParams({ debut: form.date_debut, fin: form.date_fin, quantite: form.quantite || 1 });
     if (r) p.set('exclure', r.id);
     try {
         const rep = await fetch(`/equipements/${form.equipement_id}/disponibilite?${p}`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
         dispo.value = rep.ok ? await rep.json() : null;
     } catch { dispo.value = null; }
 }
-watch(() => [form.equipement_id, form.date_debut, form.date_fin], () => { clearTimeout(minuterie); minuterie = setTimeout(verifier, 250); });
+watch(() => [form.equipement_id, form.date_debut, form.date_fin, form.quantite], () => { clearTimeout(minuterie); minuterie = setTimeout(verifier, 250); });
 onMounted(verifier);
 
+// Le demandeur sait seulement si sa demande est possible, jamais combien d'exemplaires existent.
 const etat = computed(() => {
     if (!dispo.value) return null;
-    const q = Number(form.quantite) || 1;
-    if (dispo.value.disponible === 0) return { c: 'red', t: "Aucun exemplaire disponible sur cette période. Essayez d'autres dates." };
-    if (q > dispo.value.disponible) return { c: 'amber', t: `Seulement ${dispo.value.disponible} exemplaire(s) disponible(s) sur cette période.` };
-    return { c: 'green', t: `${dispo.value.disponible} exemplaire(s) disponible(s) sur cette période : votre demande est possible.` };
+    return dispo.value.possible
+        ? { c: 'green', t: 'Cet équipement est disponible sur cette période pour la quantité demandée.' }
+        : { c: 'red', t: "Cet équipement n'est pas disponible sur cette période pour la quantité demandée. Essayez d'autres dates ou une quantité plus petite." };
 });
 const restant = computed(() => props.regles.limite - props.regles.actives);
 
@@ -48,7 +47,7 @@ const envoyer = () => (r ? form.put(`/reservations/${r.id}`) : form.post('/reser
 <template>
     <Head :title="r ? 'Modifier ma demande' : 'Nouvelle réservation'" />
     <div class="ph">
-        <div><Link href="/mes-reservations" class="small b">Retour à mes réservations</Link><h1 style="margin-top: 6px">{{ r ? 'Modifier ma demande' : 'Nouvelle réservation' }}</h1><p>La demande sera examinée par le gestionnaire avant utilisation.</p></div>
+        <div><h1>{{ r ? 'Modifier ma demande' : 'Nouvelle réservation' }}</h1><p>La demande sera examinée par le gestionnaire avant utilisation.</p></div>
     </div>
 
     <div class="grid g-main">
@@ -57,7 +56,7 @@ const envoyer = () => (r ? form.put(`/reservations/${r.id}`) : form.post('/reser
                 <label class="f" for="eq">Équipement</label>
                 <select id="eq" v-model="form.equipement_id" class="in" :class="{ bad: form.errors.equipement_id }">
                     <option value="" disabled>Choisir un équipement…</option>
-                    <option v-for="e in equipements" :key="e.id" :value="e.id" :disabled="e.en_panne_totale">{{ e.nom }}{{ e.en_panne_totale ? ' (en panne)' : ` — ${e.quantite_disponible}/${e.quantite_totale} libre(s)` }}</option>
+                    <option v-for="e in equipements" :key="e.id" :value="e.id">{{ e.nom }}</option>
                 </select>
                 <div v-if="form.errors.equipement_id" class="err">{{ form.errors.equipement_id }}</div>
             </div>
@@ -65,7 +64,7 @@ const envoyer = () => (r ? form.put(`/reservations/${r.id}`) : form.post('/reser
                 <div class="fld"><label class="f" for="d1">Début</label><input id="d1" v-model="form.date_debut" type="datetime-local" class="in" :class="{ bad: form.errors.date_debut }" /><div v-if="form.errors.date_debut" class="err">{{ form.errors.date_debut }}</div></div>
                 <div class="fld"><label class="f" for="d2">Fin</label><input id="d2" v-model="form.date_fin" type="datetime-local" class="in" :class="{ bad: form.errors.date_fin }" /><div v-if="form.errors.date_fin" class="err">{{ form.errors.date_fin }}</div></div>
             </div>
-            <div class="fld" style="max-width: 200px"><label class="f" for="q">Quantité</label><input id="q" v-model="form.quantite" type="number" min="1" :max="equipement?.quantite_totale || 1" class="in" :class="{ bad: form.errors.quantite }" /><div v-if="form.errors.quantite" class="err">{{ form.errors.quantite }}</div></div>
+            <div class="fld" style="max-width: 200px"><label class="f" for="q">Quantité</label><input id="q" v-model="form.quantite" type="number" min="1" class="in" :class="{ bad: form.errors.quantite }" /><div v-if="form.errors.quantite" class="err">{{ form.errors.quantite }}</div></div>
             <div v-if="etat" class="banner" :class="etat.c === 'red' ? 'red' : etat.c === 'green' ? 'blue' : ''"><Icon :name="etat.c === 'green' ? 'check-circle' : 'alert'" /><div>{{ etat.t }}</div></div>
             <div class="fld"><label class="f" for="m">Motif</label><textarea id="m" v-model="form.motif" class="in" :class="{ bad: form.errors.motif }" placeholder="Ex. Soutenance blanche du projet de fin d'année" /><div v-if="form.errors.motif" class="err">{{ form.errors.motif }}</div></div>
             <div class="actions"><button class="btn" :disabled="form.processing">{{ r ? 'Enregistrer les modifications' : 'Envoyer la demande' }}</button><Link href="/mes-reservations" class="btn btn-ghost">Annuler</Link></div>
