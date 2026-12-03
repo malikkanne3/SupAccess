@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
 import { Link } from '@inertiajs/vue3';
+import EquipThumb from './EquipThumb.vue';
 import Icon from './Icon.vue';
 import Modal from './Modal.vue';
 import StatusBadge from './StatusBadge.vue';
@@ -104,7 +105,7 @@ watch([jours, () => props.equipementId], charger);
                 </div>
                 <template v-for="(e, i) in dansJour(j)" :key="e.id">
                     <button v-if="i < limite" type="button" class="ev" :class="e.statut" :title="info(e)" @click="detail = e">
-                        {{ e.titre }} ×{{ e.quantite }}
+                        <EquipThumb :photo="e.vignette" :taille="18" />{{ e.titre }} ×{{ e.quantite }}
                         <small>{{ fmtTime(e.debut) }}–{{ fmtTime(e.fin) }}<template v-if="e.par"> · {{ e.par }}</template></small>
                     </button>
                 </template>
@@ -130,7 +131,7 @@ watch([jours, () => props.equipementId], charger);
                 <span class="small muted">{{ fmtRange(d.debut, d.fin) }}</span>
             </div>
             <dl class="kv" style="margin: 0">
-                <dt>Équipement</dt><dd>{{ d.equipement }}</dd>
+                <dt>Équipement</dt><dd><EquipThumb :photo="d.photo" :taille="38" />{{ d.equipement }}</dd>
                 <template v-if="d.categorie"><dt>Catégorie</dt><dd>{{ d.categorie }}</dd></template>
                 <dt>Quantité</dt><dd>{{ d.quantite }}</dd>
                 <dt>Début</dt><dd>{{ fmtDT(d.debut) }}</dd>

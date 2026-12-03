@@ -25,6 +25,8 @@ class Notifier
             'lien' => $lien,
         ]);
 
+        PushService::notifier($user, $message, $type, $lien);   // notification push (si activée), après la réponse
+
         if ($mail) {
             self::courriel($user, $courriel ?? CourrielFactory::generique($message, $type, $lien));
         }

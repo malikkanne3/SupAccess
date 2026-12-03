@@ -63,6 +63,13 @@
             @endforeach
         </td></tr>
 
+        {{-- Code de vérification (double authentification) --}}
+        @if(!empty($c['code']))
+            <tr><td align="center" style="padding:6px 28px 14px">
+                <div style="display:inline-block;padding:16px 28px;background:#f0e8ff;border:2px dashed #8b5cf6;border-radius:14px;font-family:'Courier New',monospace;font-size:36px;font-weight:800;letter-spacing:.3em;color:#2b1670">{{ $c['code'] }}</div>
+            </td></tr>
+        @endif
+
         {{-- Alerte --}}
         @if(!empty($c['alerte']))
             @php $a = $tons[$c['alerte']['ton'] ?? 'blue']; @endphp
@@ -118,7 +125,7 @@
                         @foreach($s['lignes'] as $idx => $l)
                             <tr style="background:{{ $idx % 2 === 0 ? '#f7f9fe' : '#ffffff' }}">
                                 <td valign="top" style="padding:10px 12px;width:38%;font-size:13.5px;color:#5d6c8c">{{ $l[0] }}</td>
-                                <td valign="top" style="padding:10px 12px;font-size:14px;font-weight:700;color:#0e1b3d">{{ $l[1] }}</td>
+                                <td valign="top" style="padding:10px 12px;font-size:14px;font-weight:700;color:#0e1b3d">@if(! empty($l[2]) && is_file($l[2]))<img src="{{ $message->embed($l[2]) }}" alt="" width="44" height="44" style="display:inline-block;vertical-align:middle;margin:0 10px 0 0;width:44px;height:44px;border-radius:8px;border:1px solid #e2e8f4;background:#ffffff;object-fit:contain">@endif<span style="vertical-align:middle">{{ $l[1] }}</span></td>
                             </tr>
                         @endforeach
                     </table>

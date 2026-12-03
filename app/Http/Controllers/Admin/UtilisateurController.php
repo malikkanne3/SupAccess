@@ -3,10 +3,20 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Attente;
+use App\Models\Prolongation;
 use App\Models\Reservation;
 use App\Models\User;
+use App\Services\CourrielFactory;
+use App\Services\Journal;
+use App\Services\ListeAttenteService;
+use App\Services\Notifier;
+use App\Services\PhotoService;
+use App\Services\SecuriteConnexion;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 
@@ -14,6 +24,7 @@ class UtilisateurController extends Controller
 {
     public function index(Request $request)
     {
+        $admin = $request->user();
         $users = User::withCount(['reservations', 'reservations as non_rendus' => fn ($q) => $q->where('statut', Reservation::TERMINEE)])
             ->when($request->filled('q'), fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', '%'.$request->q.'%')
                 ->orWhere('email', 'like', '%'.$request->q.'%')->orWhere('service', 'like', '%'.$request->q.'%')))
@@ -25,6 +36,9 @@ class UtilisateurController extends Controller
             ->orderBy('role')->orderBy('name')
             ->paginate(12)->withQueryString()
             ->through(fn ($u) => [
+                'peut_supprimer' => $u->peutEtreSupprimePar($admin),
+                'bloque' => (bool) $u->bloque_at,
+                'moi' => $u->id === $admin->id,
                 'id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'role' => $u->role,
                 'service' => $u->service, 'actif' => $u->actif, 'reservations' => $u->reservations_count,
                 'non_rendus' => $u->non_rendus, 'photo_url' => $u->photo_url,
@@ -45,7 +59,7 @@ class UtilisateurController extends Controller
     }
 
     /** Use case « Créer les comptes admin et gestionnaire ». */
-    public function store(Request $request)
+    public function store(Request $request, PhotoService $photos)
     {
         $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
@@ -53,12 +67,16 @@ class UtilisateurController extends Controller
             'role' => ['required', Rule::in([User::GESTIONNAIRE, User::ADMIN])],
             'service' => ['nullable', 'string', 'max:120'],
             'password' => ['required', 'string', 'min:8'],
-        ], [
+            'photo' => ['required', ...PhotoService::REGLES],   // photo obligatoire à la création du compte
+        ], PhotoService::MESSAGES + [
+            'photo.required' => 'Ajoutez la photo de la personne : elle est obligatoire pour créer le compte.',
             'email.unique' => 'Un compte existe déjà avec cette adresse e-mail.',
             'password.min' => 'Le mot de passe provisoire doit contenir au moins 8 caractères.',
         ]);
 
-        User::create(array_merge($data, ['actif' => true, 'password' => Hash::make($data['password'])]));
+        $nouveau = User::create(array_merge(collect($data)->except('photo')->all(), ['actif' => true, 'created_by' => $request->user()->id, 'password' => Hash::make($data['password'])]));
+        $photos->enregistrer($nouveau, $request->file('photo'));
+        Journal::noter('compte_cree', "Compte {$nouveau->role} créé : {$nouveau->name} ({$nouveau->email}).", $nouveau);
 
         return back()->with('success', 'Compte créé. Communiquez le mot de passe provisoire à la personne concernée.');
     }
@@ -74,8 +92,84 @@ class UtilisateurController extends Controller
             return back()->with('error', 'Vous ne pouvez pas retirer vos propres droits ni désactiver votre compte.');
         }
 
+        $etaitActif = (bool) $user->actif;
+        $ancienRole = $user->role;
         $user->update($data);
+        $admin = $request->user();
+        $message = 'Utilisateur mis à jour.';
 
-        return back()->with('success', 'Utilisateur mis à jour.');
+        if ($ancienRole !== $user->role) {
+            Journal::noter('role_modifie', "Rôle de {$user->name} modifié : {$ancienRole} -> {$user->role}.", $user);
+        }
+        if ($etaitActif && ! $user->actif) {
+            Journal::noter('compte_desactive', "Compte désactivé : {$user->name} ({$user->email}).", $user);
+            $envoye = Notifier::courriel($user, CourrielFactory::compteDesactiveAdmin($user, $admin));
+            $message = $envoye ? 'Compte désactivé. La personne en a été informée par e-mail.' : "Compte désactivé. L'e-mail d'information n'a pas pu être envoyé : prévenez la personne directement.";
+        } elseif (! $etaitActif && $user->actif) {
+            Journal::noter('compte_reactive', "Compte réactivé : {$user->name} ({$user->email}).", $user);
+            Notifier::courriel($user, CourrielFactory::compteReactive($user, $admin));
+            $message = 'Compte réactivé. La personne en a été informée par e-mail.';
+        }
+
+        return back()->with('success', $message);
+    }
+
+    /** Déblocage manuel (compte bloqué après 5 échecs de connexion), sans attendre la réinitialisation du mot de passe. */
+    public function debloquer(Request $request, User $user)
+    {
+        SecuriteConnexion::debloquer($user);
+        Journal::noter('compte_debloque', "Compte débloqué par l'administration : {$user->name} ({$user->email}).", $user);
+
+        return back()->with('success', "Compte de {$user->name} débloqué.");
+    }
+
+    /**
+     * Supprimer un compte : gestionnaires et demandeurs librement ; un admin uniquement s'il l'a créé lui-même.
+     * L'historique des réservations est conservé, les données personnelles sont effacées.
+     */
+    public function destroy(Request $request, User $user, PhotoService $photos, ListeAttenteService $attentes)
+    {
+        $admin = $request->user();
+
+        if ($user->id === $admin->id) {
+            return back()->with('error', 'Vous ne pouvez pas supprimer votre propre compte.');
+        }
+        if (! $user->peutEtreSupprimePar($admin)) {
+            return back()->with('error', "Vous ne pouvez supprimer un compte administrateur que si vous l'avez créé vous-même.");
+        }
+
+        $enMain = $user->reservations()->where(fn ($q) => $q->where('statut', Reservation::TERMINEE)
+            ->orWhere(fn ($w) => $w->where('statut', Reservation::ACCEPTEE)->where('date_debut', '<=', now())))->exists();
+        if ($enMain) {
+            return back()->with('error', "Ce compte a du matériel en cours d'emprunt ou non rendu : supprimez-le après le retour, ou désactivez-le d'ici là.");
+        }
+
+        $nom = $user->name;
+        $email = $user->email;
+        $role = $user->role;
+
+        DB::transaction(function () use ($user, $photos) {
+            // Demandes en attente et réservations à venir : annulées, pour libérer le stock.
+            $user->reservations()->whereIn('statut', [Reservation::EN_ATTENTE, Reservation::ALTERNATIVE, Reservation::ACCEPTEE])
+                ->update(['statut' => Reservation::ANNULEE]);
+            Attente::where('user_id', $user->id)->delete();
+            Prolongation::where('user_id', $user->id)->where('statut', Prolongation::EN_ATTENTE)->update(['statut' => Prolongation::ANNULEE]);
+            DB::table('password_reset_tokens')->where('email', $user->email)->delete();
+
+            $photos->supprimer($user);
+            // L'adresse e-mail est libérée (elle pourra être réutilisée) ; le nom reste dans l'historique.
+            $user->forceFill([
+                'email' => 'supprime-'.$user->id.'-'.now()->timestamp.'@supaccess.invalid',
+                'name' => $user->name.' (supprimé)',
+                'actif' => false,
+                'password' => Hash::make(Str::random(40)),
+            ])->save();
+            $user->delete();
+        });
+
+        Journal::noter('compte_supprime', "Compte supprimé : {$nom} ({$email}), profil {$role}.", null, $admin);
+        $attentes->verifier();   // le stock libéré peut servir à la liste d'attente
+
+        return back()->with('success', "Compte de {$nom} supprimé.");
     }
 }

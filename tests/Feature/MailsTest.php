@@ -68,7 +68,8 @@ class MailsTest extends TestCase
 
     public function test_inscription_envoie_le_mail_de_bienvenue(): void
     {
-        $this->post('/inscription', ['name' => 'Awa Diop', 'email' => 'awa@test.sn', 'service' => 'L3', 'password' => 'secret123', 'password_confirmation' => 'secret123'])
+        \Illuminate\Support\Facades\Storage::fake('public');
+        $this->post('/inscription', ['name' => 'Awa Diop', 'email' => 'awa@test.sn', 'service' => 'L3', 'password' => 'secret123', 'password_confirmation' => 'secret123', 'photo' => \Illuminate\Http\UploadedFile::fake()->image('moi.jpg', 200, 200)])
             ->assertRedirect('/tableau-de-bord');
 
         $this->assertCount(1, $this->envoyes('awa@test.sn', 'Bienvenue'));

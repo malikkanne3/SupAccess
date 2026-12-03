@@ -4,6 +4,7 @@ import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import Icon from '../../Components/Icon.vue';
 import Avatar from '../../Components/Avatar.vue';
 import Modal from '../../Components/Modal.vue';
+import PhotoPicker from '../../Components/PhotoPicker.vue';
 import SearchBox from '../../Components/SearchBox.vue';
 import FilterChips from '../../Components/FilterChips.vue';
 import { fmtDate, ROLES } from '../../utils';
@@ -14,7 +15,7 @@ const q = ref(props.filtres.q || '');
 const role = ref(props.filtres.role || '');
 const statut = ref(props.filtres.statut || '');
 const ouverte = ref(false);
-const form = useForm({ name: '', email: '', role: 'gestionnaire', service: '', password: '' });
+const form = useForm({ name: '', email: '', role: 'gestionnaire', service: '', password: '', photo: null });
 
 const actifs = computed(() => !!(q.value || role.value || statut.value));
 const requete = () => router.get('/admin/utilisateurs', { q: q.value || undefined, role: role.value || undefined, statut: statut.value || undefined }, { preserveState: true, preserveScroll: true, replace: true });
@@ -35,12 +36,29 @@ const creer = () => form.post('/admin/utilisateurs', { preserveScroll: true, onS
 const maj = (u, champs) => router.put(`/admin/utilisateurs/${u.id}`, { role: u.role, actif: u.actif, ...champs }, { preserveScroll: true });
 const generer = () => { form.password = Math.random().toString(36).slice(2, 7) + Math.random().toString(36).slice(2, 7).toUpperCase() + '#7'; };
 const chipRole = { demandeur: '', gestionnaire: 'green', admin: 'purple' };
+
+// Compte bloqué après 5 échecs de connexion : déblocage manuel (sinon, il se débloque en réinitialisant le mot de passe).
+const debloquer = (u) => router.post(`/admin/utilisateurs/${u.id}/debloquer`, {}, { preserveScroll: true });
+
+// Suppression d'un compte (avec confirmation) : gestionnaires et demandeurs, ou un admin créé par soi-même.
+const aSupprimer = ref(null);
+const suppression = ref(false);
+const supprimer = () => {
+    suppression.value = true;
+    router.delete(`/admin/utilisateurs/${aSupprimer.value.id}`, {
+        preserveScroll: true,
+        onFinish: () => { suppression.value = false; aSupprimer.value = null; },
+    });
+};
+// Désactivation : confirmation, car la personne est prévenue par e-mail.
+const aDesactiver = ref(null);
+const desactiver = () => { maj(aDesactiver.value, { actif: false }); aDesactiver.value = null; };
 </script>
 
 <template>
     <Head title="Utilisateurs" />
     <div class="ph">
-        <div><h1>Utilisateurs</h1><p>Gérez les comptes, les rôles et l'accès. Cliquez sur une photo pour l'agrandir et identifier la personne. Un compte désactivé ne peut plus se connecter, mais son historique est conservé.</p></div>
+        <div><h1>Utilisateurs</h1><p>Gérez les comptes, les rôles et l'accès. Cliquez sur une photo pour l'agrandir et identifier la personne. Un compte désactivé ne peut plus se connecter (la personne est prévenue par e-mail), mais son historique est conservé. La suppression est définitive.</p></div>
         <button class="btn btn-gold" @click="ouverte = true"><Icon name="plus" :size="18" /> Créer un compte</button>
     </div>
 
@@ -65,7 +83,7 @@ const chipRole = { demandeur: '', gestionnaire: 'green', admin: 'purple' };
                         <div class="person">
                             <Avatar :photo="u.photo_url" :nom="u.name" :size="46" zoom :off="!u.actif" :sous="u.email" />
                             <div>
-                                <div class="b">{{ u.name }} <span v-if="!u.actif" class="chip gray">Désactivé</span></div>
+                                <div class="b">{{ u.name }} <span v-if="!u.actif" class="chip gray">Désactivé</span> <span v-if="u.bloque" class="chip red" title="Compte bloqué après 5 échecs de connexion">Bloqué</span></div>
                                 <div class="small muted">{{ u.email }}</div>
                                 <div v-if="u.non_rendus" class="mt-s"><span class="chip red">{{ u.non_rendus }} équipement(s) non rendu(s)</span></div>
                             </div>
@@ -80,7 +98,12 @@ const chipRole = { demandeur: '', gestionnaire: 'green', admin: 'purple' };
                     <td data-label="Réservations">{{ u.reservations }}</td>
                     <td data-label="Inscrit le">{{ fmtDate(u.created_at) }}</td>
                     <td data-label="Accès" class="acts">
-                        <button v-if="u.id !== moi" class="btn btn-sm" :class="u.actif ? 'btn-ghost' : 'btn-green'" @click="maj(u, { actif: !u.actif })">{{ u.actif ? 'Désactiver' : 'Réactiver' }}</button>
+                        <div v-if="u.id !== moi" class="row wrap" style="gap: 8px">
+                            <button class="btn btn-sm" :class="u.actif ? 'btn-ghost' : 'btn-green'" @click="u.actif ? (aDesactiver = u) : maj(u, { actif: true })">{{ u.actif ? 'Désactiver' : 'Réactiver' }}</button>
+                            <button v-if="u.bloque" class="btn btn-sm btn-gold" @click="debloquer(u)">Débloquer</button>
+                            <button v-if="u.peut_supprimer" class="btn btn-sm btn-red" :aria-label="`Supprimer le compte de ${u.name}`" @click="aSupprimer = u"><Icon name="trash" :size="15" /> Supprimer</button>
+                            <span v-else class="chip gray" title="Vous ne pouvez supprimer un compte administrateur que si vous l'avez créé vous-même.">Suppression réservée au créateur</span>
+                        </div>
                         <span v-else class="chip">Vous</span>
                     </td>
                 </tr>
@@ -95,6 +118,22 @@ const chipRole = { demandeur: '', gestionnaire: 'green', admin: 'purple' };
         </template>
     </div>
 
+    <Modal v-if="aDesactiver" titre="Désactiver ce compte ?" :sous="aDesactiver.name" @close="aDesactiver = null">
+        <p>{{ aDesactiver.name }} ne pourra plus se connecter ni réserver. <b>Un e-mail l'informera</b> de la désactivation. Son historique est conservé et vous pourrez le réactiver à tout moment.</p>
+        <div class="foot"><button class="btn btn-ghost" @click="aDesactiver = null">Annuler</button><button class="btn btn-red" @click="desactiver">Désactiver le compte</button></div>
+    </Modal>
+
+    <Modal v-if="aSupprimer" titre="Supprimer ce compte ?" :sous="aSupprimer.name" @close="aSupprimer = null">
+        <div class="banner red"><Icon name="alert" :size="20" /><div>Cette action est <b>définitive</b>.</div></div>
+        <ul class="small" style="margin: 0 0 14px; padding-left: 18px; line-height: 1.7">
+            <li>Ses demandes en attente et réservations à venir sont annulées.</li>
+            <li>Sa photo, son adresse e-mail et son accès sont effacés (l'adresse pourra être réutilisée).</li>
+            <li>Son nom reste dans l'historique des réservations, pour les rapports.</li>
+            <li>Impossible si du matériel est en cours d'emprunt ou non rendu.</li>
+        </ul>
+        <div class="foot"><button class="btn btn-ghost" @click="aSupprimer = null">Annuler</button><button class="btn btn-red" :disabled="suppression" @click="supprimer">Supprimer définitivement</button></div>
+    </Modal>
+
     <Modal v-if="ouverte" titre="Créer un compte" sous="Réservé aux comptes gestionnaire et administrateur. Les demandeurs s'inscrivent eux-mêmes." @close="ouverte = false">
         <form @submit.prevent="creer" novalidate>
             <div class="fld"><label class="f">Nom complet</label><input v-model="form.name" class="in" :class="{ bad: form.errors.name }" /><div v-if="form.errors.name" class="err">{{ form.errors.name }}</div></div>
@@ -104,6 +143,7 @@ const chipRole = { demandeur: '', gestionnaire: 'green', admin: 'purple' };
                 <div class="fld"><label class="f">Service</label><input v-model="form.service" class="in" placeholder="Ex. Service logistique" /></div>
             </div>
             <div class="fld"><label class="f">Mot de passe provisoire</label><div class="row"><input v-model="form.password" class="in" :class="{ bad: form.errors.password }" /><button type="button" class="btn btn-ghost" @click="generer">Générer</button></div><div v-if="form.errors.password" class="err">{{ form.errors.password }}</div></div>
+            <PhotoPicker v-model="form.photo" :erreur="form.errors.photo" titre="Photo de la personne (obligatoire)" aide="Obligatoire : elle permet d'identifier la personne dans l'application. Visage visible, de face." />
             <div class="foot"><button type="button" class="btn btn-ghost" @click="ouverte = false">Annuler</button><button class="btn" :disabled="form.processing">Créer le compte</button></div>
         </form>
     </Modal>

@@ -48,8 +48,8 @@ class RolesAccessTest extends TestCase
     public function test_un_visiteur_est_renvoye_vers_le_portail_de_la_zone_demandee(): void
     {
         $this->get('/tableau-de-bord')->assertRedirect('/connexion');
-        $this->get('/admin/utilisateurs')->assertRedirect('/admin/connexion');
-        $this->get('/demandes')->assertRedirect('/gestionnaire/connexion');
+        $this->get('/admin/utilisateurs')->assertRedirect('/connexion');       // jamais vers une adresse secrète
+        $this->get('/demandes')->assertRedirect('/connexion');
     }
 
     public function test_le_demandeur_ne_peut_ni_gerer_ni_administrer(): void
@@ -81,7 +81,9 @@ class RolesAccessTest extends TestCase
 
     public function test_linscription_cree_toujours_un_demandeur(): void
     {
+        \Illuminate\Support\Facades\Storage::fake('public');
         $this->post('/inscription', [
+            'photo' => \Illuminate\Http\UploadedFile::fake()->image('moi.jpg', 200, 200),
             'name' => 'Nouvel Etudiant',
             'email' => 'nouveau@test.sn',
             'password' => 'motdepasse1',
@@ -129,7 +131,7 @@ class RolesAccessTest extends TestCase
     {
         $gestionnaire = $this->user(User::GESTIONNAIRE, actif: false);
 
-        $this->actingAs($gestionnaire)->get('/tableau-de-bord')->assertRedirect('/gestionnaire/connexion');
+        $this->actingAs($gestionnaire)->get('/tableau-de-bord')->assertRedirect(User::urlConnexion(User::GESTIONNAIRE));
         $this->assertGuest();
     }
 
@@ -137,7 +139,7 @@ class RolesAccessTest extends TestCase
 
     public function test_chaque_portail_affiche_sa_propre_page_de_connexion(): void
     {
-        foreach ([['/connexion', 'demandeur'], ['/gestionnaire/connexion', 'gestionnaire'], ['/admin/connexion', 'admin']] as [$url, $portail]) {
+        foreach ([['/connexion', 'demandeur'], [User::urlConnexion(User::GESTIONNAIRE), 'gestionnaire'], [User::urlConnexion(User::ADMIN), 'admin']] as [$url, $portail]) {
             $this->withoutVite()->get($url)->assertOk()
                 ->assertInertia(fn (Assert $page) => $page->component('Auth/Login')->where('portail', $portail)->etc());
         }
@@ -150,11 +152,11 @@ class RolesAccessTest extends TestCase
         $admin = $this->user(User::ADMIN);
 
         // Le bon portail fonctionne.
-        $this->post('/admin/connexion', ['email' => $admin->email, 'password' => self::MDP])->assertRedirect('/tableau-de-bord');
+        $this->post(User::urlConnexion(User::ADMIN), ['email' => $admin->email, 'password' => self::MDP])->assertRedirect('/tableau-de-bord');
         $this->assertAuthenticatedAs($admin);
         $this->post('/deconnexion');
 
-        $this->post('/gestionnaire/connexion', ['email' => $gestionnaire->email, 'password' => self::MDP])->assertRedirect('/tableau-de-bord');
+        $this->post(User::urlConnexion(User::GESTIONNAIRE), ['email' => $gestionnaire->email, 'password' => self::MDP])->assertRedirect('/tableau-de-bord');
         $this->assertAuthenticatedAs($gestionnaire);
         $this->post('/deconnexion');
 
@@ -169,9 +171,9 @@ class RolesAccessTest extends TestCase
         $gestionnaire = $this->user(User::GESTIONNAIRE);
         $admin = $this->user(User::ADMIN);
 
-        $this->post('/admin/connexion', ['email' => $demandeur->email, 'password' => self::MDP])->assertSessionHasErrors('email');
-        $this->post('/admin/connexion', ['email' => $gestionnaire->email, 'password' => self::MDP])->assertSessionHasErrors('email');
-        $this->post('/gestionnaire/connexion', ['email' => $admin->email, 'password' => self::MDP])->assertSessionHasErrors('email');
+        $this->post(User::urlConnexion(User::ADMIN), ['email' => $demandeur->email, 'password' => self::MDP])->assertSessionHasErrors('email');
+        $this->post(User::urlConnexion(User::ADMIN), ['email' => $gestionnaire->email, 'password' => self::MDP])->assertSessionHasErrors('email');
+        $this->post(User::urlConnexion(User::GESTIONNAIRE), ['email' => $admin->email, 'password' => self::MDP])->assertSessionHasErrors('email');
         $this->post('/connexion', ['email' => $admin->email, 'password' => self::MDP])->assertSessionHasErrors('email');
         $this->assertGuest();
     }
@@ -181,20 +183,51 @@ class RolesAccessTest extends TestCase
         $admin = $this->user(User::ADMIN);
 
         for ($i = 0; $i < 5; $i++) {
-            $this->post('/admin/connexion', ['email' => $admin->email, 'password' => 'mauvais'])->assertSessionHasErrors('email');
+            $this->post(User::urlConnexion(User::ADMIN), ['email' => $admin->email, 'password' => 'mauvais'])->assertSessionHasErrors('email');
         }
 
         // 6e essai, même avec le bon mot de passe : refusé le temps de la pause.
-        $this->post('/admin/connexion', ['email' => $admin->email, 'password' => self::MDP])->assertSessionHasErrors('email');
+        $this->post(User::urlConnexion(User::ADMIN), ['email' => $admin->email, 'password' => self::MDP])->assertSessionHasErrors('email');
         $this->assertStringContainsString('Trop de tentatives', session('errors')->first('email'));
         $this->assertGuest();
     }
 
     public function test_la_deconnexion_ramene_au_portail_du_role(): void
     {
-        $this->actingAs($this->user(User::ADMIN))->post('/deconnexion')->assertRedirect('/admin/connexion');
-        $this->actingAs($this->user(User::GESTIONNAIRE))->post('/deconnexion')->assertRedirect('/gestionnaire/connexion');
+        $this->actingAs($this->user(User::ADMIN))->post('/deconnexion')->assertRedirect(User::urlConnexion(User::ADMIN));
+        $this->actingAs($this->user(User::GESTIONNAIRE))->post('/deconnexion')->assertRedirect(User::urlConnexion(User::GESTIONNAIRE));
         $this->actingAs($this->user(User::DEMANDEUR))->post('/deconnexion')->assertRedirect('/connexion');
+    }
+
+    public function test_les_adresses_du_personnel_sont_secretes_et_les_anciennes_n_existent_plus(): void
+    {
+        $this->get('/admin/connexion')->assertNotFound();
+        $this->get('/gestionnaire/connexion')->assertNotFound();
+
+        $admin = User::urlConnexion(User::ADMIN);
+        $gestionnaire = User::urlConnexion(User::GESTIONNAIRE);
+        $this->assertNotSame($admin, $gestionnaire);
+        $this->assertMatchesRegularExpression('#^/portail/[A-Za-z0-9_-]{20,}$#', $admin);
+        $this->assertStringNotContainsString('admin', strtolower($admin));
+        $this->assertStringNotContainsString('gestionnaire', strtolower($gestionnaire));
+
+        $this->withoutVite()->get($admin)->assertOk()->assertHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+
+    public function test_le_segment_secret_peut_etre_choisi_dans_le_env(): void
+    {
+        config(['supaccess.portails.admin' => 'mon-lien-perso-0123456789']);
+
+        $this->assertSame('/portail/mon-lien-perso-0123456789', User::urlConnexion(User::ADMIN));
+        $this->assertSame('/connexion', User::urlConnexion(User::DEMANDEUR));
+    }
+
+    public function test_un_visiteur_n_est_jamais_renvoye_vers_une_adresse_secrete_sauf_avec_son_cookie_de_portail(): void
+    {
+        $this->get('/admin/utilisateurs')->assertRedirect('/connexion');
+
+        $this->withCookie('portail', 'admin')->get('/admin/utilisateurs')->assertRedirect(User::urlConnexion(User::ADMIN));
+        $this->withCookie('portail', 'valeur-inconnue')->get('/admin/utilisateurs')->assertRedirect('/connexion');
     }
 
     /* ------------------------------------------------------------ Ce que voit le demandeur */

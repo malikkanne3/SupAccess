@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Attente;
 use App\Models\Equipement;
 use App\Models\Reservation;
+use App\Services\Amende;
+use App\Services\RecommendationService;
 use App\Services\ReservationService;
 use DomainException;
 use Illuminate\Http\Request;
@@ -12,7 +15,7 @@ use Inertia\Inertia;
 /** Côté Demandeur : réserver, suivre, modifier une demande en attente, annuler, historique. */
 class ReservationController extends Controller
 {
-    public function __construct(private ReservationService $service)
+    public function __construct(private ReservationService $service, private RecommendationService $ia)
     {
     }
 
@@ -22,14 +25,21 @@ class ReservationController extends Controller
         $this->service->cloturerExpirees();
 
         return Inertia::render('Reservations/Mes', [
-            'reservations' => $user->reservations()->with(['equipement', 'equipementPropose'])->latest('date_debut')->get()
+            'reservations' => $user->reservations()->with(['equipement', 'equipementPropose', 'prolongationEnCours'])->latest('date_debut')->get()
                 ->map(fn ($r) => $r->dto() + [
+                    'peut_prolonger' => $r->statut === Reservation::ACCEPTEE && $r->date_fin->isFuture() && ! $r->prolongationEnCours,
                     'peut_modifier' => $r->statut === Reservation::EN_ATTENTE,
                     'peut_annuler' => in_array($r->statut, [Reservation::EN_ATTENTE, Reservation::ALTERNATIVE], true)
                         || ($r->statut === Reservation::ACCEPTEE && $r->date_debut->isFuture()),
                 ]),
             'limite' => $this->service->limite(),
             'actives' => $user->reservationsActives()->count(),
+            'attentes' => Attente::with('equipement')->where('user_id', $user->id)->whereNull('notifie_at')->where('date_fin', '>', now())->orderBy('date_debut')->get()
+                ->map(fn ($a) => [
+                    'id' => $a->id, 'vignette' => $a->equipement->vignette_url, 'equipement' => $a->equipement->nom, 'equipement_id' => $a->equipement_id, 'quantite' => $a->quantite,
+                    'date_debut' => $a->date_debut->format('Y-m-d H:i:s'), 'date_fin' => $a->date_fin->format('Y-m-d H:i:s'),
+                ]),
+            'bloque' => $this->ia->estBloque($user->id),
         ]);
     }
 
@@ -38,6 +48,10 @@ class ReservationController extends Controller
         return Inertia::render('Reservations/Form', $this->contexte() + [
             'reservation' => null,
             'equipement_id' => $request->integer('equipement') ?: null,
+            'prefill' => array_filter([
+                'debut' => $request->query('debut'), 'fin' => $request->query('fin'),
+                'quantite' => $request->integer('quantite') ?: null,
+            ]),
         ]);
     }
 
@@ -116,11 +130,16 @@ class ReservationController extends Controller
                     'id' => $e->id,
                     'nom' => $e->nom,
                     'categorie' => $e->categorie?->nom,
+                    'vignette' => $e->vignette_url,
                 ]),
             'regles' => [
                 'limite' => $this->service->limite(),
                 'duree_max' => $this->service->dureeMaxJours(),
+                'duree_max_salles' => $this->service->dureeMaxSallesJours(),
+                'amendes_impayees' => $this->service->amendesImpayees(auth()->id()),
                 'actives' => auth()->user()->reservationsActives()->count(),
+                'amende_retard' => Amende::parJourRetard(),
+                'amende_dommage' => Amende::dommage(),
             ],
         ];
     }

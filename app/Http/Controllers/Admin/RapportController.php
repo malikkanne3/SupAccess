@@ -51,6 +51,23 @@ class RapportController extends Controller
         }, "rapport-supaccess-{$r['du']}-{$r['au']}.csv", ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
+    /**
+     * Export PDF. Avec le paquet barryvdh/laravel-dompdf (composer require barryvdh/laravel-dompdf) : vrai fichier PDF téléchargé.
+     * Sans le paquet : page de rapport prête à imprimer (« Enregistrer au format PDF » dans la fenêtre d'impression).
+     */
+    public function pdf(Request $request, RapportService $service)
+    {
+        [$du, $au] = $this->periode($request);
+        $r = $service->calculer($du, $au);
+        $fichier = "rapport-supaccess-{$r['du']}-{$r['au']}.pdf";
+
+        if (class_exists(\Barryvdh\DomPDF\Facade\Pdf::class)) {
+            return \Barryvdh\DomPDF\Facade\Pdf::loadView('rapports.pdf', ['r' => $r, 'impression' => false])->setPaper('a4')->download($fichier);
+        }
+
+        return response()->view('rapports.pdf', ['r' => $r, 'impression' => true]);
+    }
+
     private function periode(Request $request): array
     {
         try {

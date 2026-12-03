@@ -1,19 +1,26 @@
 <?php
 
+use App\Http\Controllers\Admin\JournalController;
 use App\Http\Controllers\Admin\ParametreController;
 use App\Http\Controllers\Admin\RapportController;
 use App\Http\Controllers\Admin\UtilisateurController;
+use App\Http\Controllers\AttenteController;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\DoubleAuthController;
 use App\Http\Controllers\CalendrierController;
 use App\Http\Controllers\CategorieController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\EquipementController;
 use App\Http\Controllers\GestionReservationController;
+use App\Http\Controllers\MotDePasseController;
+use App\Http\Controllers\PushController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PanneController;
 use App\Http\Controllers\ProfilController;
+use App\Http\Controllers\ProlongationController;
 use App\Http\Controllers\ReservationController;
 use App\Models\User;
+use App\Services\Portails;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/tableau-de-bord');
@@ -26,14 +33,26 @@ Route::middleware('guest')->group(function () {
     Route::get('/inscription', [AuthController::class, 'showRegister']);
     Route::post('/inscription', [AuthController::class, 'register']);
 
-    // Gestionnaire et administrateur : un portail chacun, sans inscription (comptes créés par l'administration)
-    Route::get('/gestionnaire/connexion', [AuthController::class, 'showLogin'])->name('login.gestionnaire')->defaults('portail', User::GESTIONNAIRE);
-    Route::post('/gestionnaire/connexion', [AuthController::class, 'login'])->defaults('portail', User::GESTIONNAIRE);
-    Route::get('/admin/connexion', [AuthController::class, 'showLogin'])->name('login.admin')->defaults('portail', User::ADMIN);
-    Route::post('/admin/connexion', [AuthController::class, 'login'])->defaults('portail', User::ADMIN);
+    // Gestionnaire et administrateur : un portail secret chacun (/portail/<segment>), sans inscription (comptes créés par l'administration)
+    Route::get(Portails::url(User::GESTIONNAIRE), [AuthController::class, 'showLogin'])->name('login.gestionnaire')->defaults('portail', User::GESTIONNAIRE);
+    Route::post(Portails::url(User::GESTIONNAIRE), [AuthController::class, 'login'])->defaults('portail', User::GESTIONNAIRE);
+    Route::get(Portails::url(User::ADMIN), [AuthController::class, 'showLogin'])->name('login.admin')->defaults('portail', User::ADMIN);
+    Route::post(Portails::url(User::ADMIN), [AuthController::class, 'login'])->defaults('portail', User::ADMIN);
+
+    // Administrateur : 2e étape de connexion (code reçu par e-mail)
+    Route::get('/verification', [DoubleAuthController::class, 'formulaire']);
+    Route::post('/verification', [DoubleAuthController::class, 'verifier'])->middleware('throttle:10,1');
+    Route::post('/verification/renvoyer', [DoubleAuthController::class, 'renvoyer'])->middleware('throttle:5,1');
+    Route::post('/verification/annuler', [DoubleAuthController::class, 'annuler']);
+
+    // Mot de passe oublié (tous les rôles) : lien envoyé par e-mail
+    Route::get('/mot-de-passe-oublie', [MotDePasseController::class, 'formulaire']);
+    Route::post('/mot-de-passe-oublie', [MotDePasseController::class, 'envoyer'])->middleware('throttle:5,1');
+    Route::get('/reinitialiser-mot-de-passe/{token}', [MotDePasseController::class, 'reinitialiser']);
+    Route::post('/reinitialiser-mot-de-passe', [MotDePasseController::class, 'enregistrer'])->middleware('throttle:10,1');
 });
 
-Route::middleware(['auth', 'actif'])->group(function () {
+Route::middleware(['auth', 'actif', 'session_unique'])->group(function () {
     Route::post('/deconnexion', [AuthController::class, 'logout']);
     Route::get('/tableau-de-bord', [DashboardController::class, 'index'])->name('dashboard');
 
@@ -44,6 +63,11 @@ Route::middleware(['auth', 'actif'])->group(function () {
     Route::delete('/profil/photo', [ProfilController::class, 'supprimerPhoto']);
     Route::put('/profil/mot-de-passe', [ProfilController::class, 'motDePasse']);
     Route::get('/notifications', [NotificationController::class, 'index']);
+    Route::get('/notifications/live', [NotificationController::class, 'live']);
+    Route::get('/push/cle', [PushController::class, 'cle']);
+    Route::post('/push/abonner', [PushController::class, 'abonner']);
+    Route::post('/push/desabonner', [PushController::class, 'desabonner']);
+    Route::post('/push/test', [PushController::class, 'test'])->middleware('throttle:5,1');
     Route::post('/notifications/tout-lire', [NotificationController::class, 'toutLire']);
     Route::post('/notifications/{notification}/lire', [NotificationController::class, 'lire']);
 
@@ -70,7 +94,10 @@ Route::middleware(['auth', 'actif'])->group(function () {
         Route::post('/demandes/{reservation}/refuser', [GestionReservationController::class, 'refuser']);
         Route::post('/demandes/{reservation}/alternative', [GestionReservationController::class, 'alternative']);
         Route::post('/demandes/{reservation}/rendu', [GestionReservationController::class, 'rendu']);
+        Route::post('/demandes/{reservation}/amende-payee', [GestionReservationController::class, 'amendePayee']);
         Route::post('/demandes/{reservation}/relancer', [GestionReservationController::class, 'relancer']);
+        Route::post('/prolongations/{prolongation}/accepter', [ProlongationController::class, 'accepter']);
+        Route::post('/prolongations/{prolongation}/refuser', [ProlongationController::class, 'refuser']);
     });
 
     /* Demandeur + Gestionnaire : consulter les équipements et le calendrier */
@@ -91,6 +118,10 @@ Route::middleware(['auth', 'actif'])->group(function () {
         Route::put('/reservations/{reservation}', [ReservationController::class, 'update']);
         Route::post('/reservations/{reservation}/annuler', [ReservationController::class, 'annuler']);
         Route::post('/reservations/{reservation}/alternative', [ReservationController::class, 'alternative']);
+        Route::post('/reservations/{reservation}/prolongation', [ProlongationController::class, 'store']);
+        Route::post('/prolongations/{prolongation}/annuler', [ProlongationController::class, 'annuler']);
+        Route::post('/liste-attente', [AttenteController::class, 'store']);
+        Route::delete('/liste-attente/{attente}', [AttenteController::class, 'destroy']);
     });
 
     /* Admin (séparé du gestionnaire : aucune généralisation) */
@@ -98,8 +129,12 @@ Route::middleware(['auth', 'actif'])->group(function () {
         Route::get('/utilisateurs', [UtilisateurController::class, 'index']);
         Route::post('/utilisateurs', [UtilisateurController::class, 'store']);
         Route::put('/utilisateurs/{user}', [UtilisateurController::class, 'update']);
+        Route::delete('/utilisateurs/{user}', [UtilisateurController::class, 'destroy']);
+        Route::post('/utilisateurs/{user}/debloquer', [UtilisateurController::class, 'debloquer']);
+        Route::get('/journal', [JournalController::class, 'index']);
         Route::get('/rapports', [RapportController::class, 'index']);
         Route::get('/rapports/export', [RapportController::class, 'export']);
+        Route::get('/rapports/pdf', [RapportController::class, 'pdf']);
         Route::get('/parametres', [ParametreController::class, 'edit']);
         Route::put('/parametres', [ParametreController::class, 'update']);
     });

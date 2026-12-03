@@ -7,10 +7,12 @@ use App\Models\Parametre;
 use App\Models\Recommandation;
 use App\Models\Reservation;
 use App\Models\User;
+use Illuminate\Support\Facades\Http;
+use Throwable;
 
 /**
  * « IA » d'aide à la décision : elle RECOMMANDE, le gestionnaire DÉCIDE (Recommendation_IA du diagramme).
- * Version à règles ; analyser() est le point d'entrée à remplacer par un appel à un vrai modèle plus tard.
+ * Règles métier + avis d'un modèle Random Forest (dossier ml/, service Python). Si le service est absent, les règles seules s'appliquent.
  */
 class RecommendationService
 {
@@ -24,6 +26,9 @@ class RecommendationService
     /** Retard (en jours après la date de fin) à partir duquel le compte du demandeur est désactivé automatiquement. */
     public const DELAI_DESACTIVATION_JOURS = 3;
 
+    /** Confiance minimale du modèle pour nuancer une recommandation « Accepter » en « Vigilance ». */
+    public const CONFIANCE_MIN = 0.6;
+
     /** L'IA décide de désactiver le compte : équipement toujours non rendu, délai dépassé, compte de demandeur encore actif. */
     public function doitDesactiver(Reservation $r): bool
     {
@@ -34,9 +39,100 @@ class RecommendationService
             && $r->date_fin->lte(now()->subDays(self::DELAI_DESACTIVATION_JOURS));
     }
 
-    /** Analyse pure (n'écrit rien) : type, contenu, alternative éventuelle. */
+    /* ---- Blocage après plusieurs retards (seuil réglé par l'admin dans « Paramètres ») ---- */
+
+    public function seuilBlocage(): int
+    {
+        return max(0, (int) Parametre::valeur(Parametre::SEUIL_BLOCAGE_RETARDS, 3));
+    }
+
+    public function fenetreRetardsJours(): int
+    {
+        return max(1, (int) Parametre::valeur(Parametre::FENETRE_RETARDS_JOURS, 90));
+    }
+
+    /** Retards récents du demandeur (dans la fenêtre réglée par l'admin). */
+    public function retardsRecents(int $userId): int
+    {
+        return $this->retardsDuDemandeur($userId, $this->fenetreRetardsJours());
+    }
+
+    public function estBloque(int $userId): bool
+    {
+        $seuil = $this->seuilBlocage();
+
+        return $seuil > 0 && $this->retardsRecents($userId) >= $seuil;
+    }
+
+    /** Analyse pure (n'écrit rien) : règles métier, puis avis du Random Forest s'il est joignable. */
     public function analyser(Reservation $r): array
     {
+        $res = $this->analyserParRegles($r);
+        $avis = $this->avisModele($r);
+        if (! $avis) {
+            return $res; // service IA indisponible : les règles seules s'appliquent
+        }
+
+        $libelle = ['ACCEPTEE' => 'acceptation', 'REFUSEE' => 'refus', 'ALTERNATIVE' => "proposition d'alternative"][$avis['decision']] ?? $avis['decision'];
+        $res['contenu'] .= sprintf(' Avis du modèle (Random Forest) : %s probable, confiance %d %%.', $libelle, round($avis['confiance'] * 100));
+
+        // Les règles dures (stock, blocage) ne sont jamais modifiées : le modèle ne nuance qu'une demande acceptable.
+        if ($res['type'] === 'ACCEPTER' && $avis['decision'] !== 'ACCEPTEE' && $avis['confiance'] >= self::CONFIANCE_MIN) {
+            $res['type'] = 'ATTENTION';
+        }
+
+        return $res;
+    }
+
+    /** Caractéristiques de la demande envoyées au modèle (mêmes noms que ml/commun.py). */
+    public function caracteristiques(Reservation $r): array
+    {
+        $e = $r->equipement;
+        $creeLe = $r->created_at ?? now();
+        $passees = Reservation::where('user_id', $r->user_id)->where('id', '!=', $r->id)
+            ->whereIn('statut', [Reservation::TERMINEE, Reservation::RENDUE])->count();
+
+        return [
+            'quantite' => (int) $r->quantite,
+            'duree_jours' => round($r->date_debut->diffInMinutes($r->date_fin) / 1440, 2),
+            'delai_jours' => round(max(0, $creeLe->diffInMinutes($r->date_debut, false)) / 1440, 2),
+            'stock_total' => (int) $e->quantite_totale,
+            'stock_dispo' => $e->quantiteDisponible($r->date_debut, $r->date_fin, $r->id),
+            'retards_90j' => $this->retardsRecents($r->user_id),
+            'retards_total' => $this->retardsDuDemandeur($r->user_id),
+            'nb_reservations_passees' => $passees,
+            'alternative_dispo' => $this->alternative($r) ? 1 : 0,
+        ];
+    }
+
+    /** Interroge ml/service.py ; retourne null si le service est désactivé, injoignable ou lent (jamais bloquant). */
+    private function avisModele(Reservation $r): ?array
+    {
+        $url = config('services.ml.url');
+        if (! $url) {
+            return null;
+        }
+        try {
+            $rep = Http::connectTimeout(1)->timeout(2)->post(rtrim($url, '/').'/predire', $this->caracteristiques($r));
+
+            return $rep->successful() && $rep->json('decision') ? $rep->json() : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /** Règles métier seules : type, contenu, alternative éventuelle. */
+    public function analyserParRegles(Reservation $r): array
+    {
+        if ($this->estBloque($r->user_id)) {
+            return [
+                'type' => 'REFUSER',
+                'contenu' => 'Ce demandeur a atteint le seuil de blocage : '.$this->retardsRecents($r->user_id).' retard(s) sur les '
+                    .$this->fenetreRetardsJours().' derniers jours (seuil : '.$this->seuilBlocage().'). Refus recommandé.',
+                'alternative_id' => null,
+            ];
+        }
+
         $e = $r->equipement;
         $dispo = $e->quantiteDisponible($r->date_debut, $r->date_fin, $r->id);
 
@@ -114,9 +210,10 @@ class RecommendationService
         return null;
     }
 
-    public function retardsDuDemandeur(int $userId): int
+    public function retardsDuDemandeur(int $userId, ?int $jours = null): int
     {
-        return Reservation::where('user_id', $userId)->whereIn('statut', [Reservation::TERMINEE, Reservation::RENDUE])->get()
+        return Reservation::where('user_id', $userId)->whereIn('statut', [Reservation::TERMINEE, Reservation::RENDUE])
+            ->when($jours, fn ($q) => $q->where('date_fin', '>=', now()->subDays($jours)))->get()
             ->filter(function (Reservation $x) {
                 $reference = $x->statut === Reservation::RENDUE ? $x->rendu_at : now();
                 return $reference && $x->date_fin->diffInHours($reference, false) > 24;

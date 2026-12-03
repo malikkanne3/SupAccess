@@ -58,6 +58,7 @@ class CalendrierController extends Controller
         $evenements = $requete->orderBy('date_debut')->get()->map(function (Reservation $r) use ($gestion) {
             $details = [
                 'equipement' => $r->equipement->nom,
+                'photo' => $r->equipement->vignette_url,
                 'categorie' => $r->equipement->categorie?->nom,
                 'quantite' => $r->quantite,
                 'statut' => $r->statut,
@@ -77,6 +78,7 @@ class CalendrierController extends Controller
             return [
                 'id' => $r->id,
                 'titre' => $r->equipement->nom,
+                'vignette' => $r->equipement->vignette_url,
                 'equipement_id' => $r->equipement_id,
                 'quantite' => $r->quantite,
                 'statut' => $r->statut,

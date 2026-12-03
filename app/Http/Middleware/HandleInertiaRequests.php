@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Prolongation;
 use App\Models\Reservation;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -34,6 +35,9 @@ class HandleInertiaRequests extends Middleware
             'non_lues' => fn () => $user ? $user->notifications()->whereNull('lu_at')->count() : 0,
             'en_attente' => fn () => $user && $user->role === User::GESTIONNAIRE
                 ? Reservation::where('statut', Reservation::EN_ATTENTE)->count() : 0,
+            'prolongations' => fn () => $user && $user->role === User::GESTIONNAIRE
+                ? Prolongation::where('statut', Prolongation::EN_ATTENTE)->count() : 0,
+            'dernier_notif' => fn () => $user ? (int) $user->notifications()->max('id') : 0,
         ]);
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Equipement;
+use App\Models\Prolongation;
 use App\Models\Reservation;
 use Carbon\Carbon;
 
@@ -53,7 +54,7 @@ class RapportService
             $capacite = max(1, $e->quantite_totale) * $jours;
             $taux = min(100, round($d['jours'] / $capacite * 100, 1));
             $equipements[] = [
-                'id' => $e->id, 'nom' => $e->nom, 'categorie' => $e->categorie?->nom ?? 'Sans catégorie',
+                'id' => $e->id, 'nom' => $e->nom, 'vignette' => $e->vignette_url, 'categorie' => $e->categorie?->nom ?? 'Sans catégorie',
                 'reservations' => $d['nb'], 'jours_reserves' => round($d['jours'], 1),
                 'taux_utilisation' => $taux, 'disponibilite' => round(100 - $taux, 1),
             ];
@@ -75,6 +76,44 @@ class RapportService
         }
         usort($services, fn ($x, $y) => $y['reservations'] <=> $x['reservations']);
 
+        /* ---- Retards : retour plus d'une heure après la date de fin, ou équipement toujours pas rendu après la date de fin ---- */
+        $finies = Reservation::with('equipement')->whereIn('statut', [Reservation::TERMINEE, Reservation::RENDUE])
+            ->whereBetween('date_fin', [$debut, $fin])->get();
+        $estRetard = fn (Reservation $r) => $r->statut === Reservation::TERMINEE
+            ? $r->date_fin->lt(now()->subHour())
+            : (bool) ($r->rendu_at && $r->rendu_at->gt($r->date_fin->copy()->addHour()));
+
+        $retardsParEquipement = [];
+        foreach ($finies->groupBy('equipement_id') as $id => $groupe) {
+            $retards = $groupe->filter($estRetard)->count();
+            $retardsParEquipement[] = [
+                'id' => $id, 'nom' => $groupe->first()->equipement->nom, 'vignette' => $groupe->first()->equipement->vignette_url, 'retours' => $groupe->count(), 'retards' => $retards,
+                'taux_retard' => round($retards / max(1, $groupe->count()) * 100, 1),
+            ];
+        }
+        usort($retardsParEquipement, fn ($x, $y) => [$y['taux_retard'], $y['retards']] <=> [$x['taux_retard'], $x['retards']]);
+
+        // Tendance : au plus ~12 points sur la période.
+        $pas = max(1, (int) ceil($jours / 12));
+        $tendance = [];
+        for ($d = $debut->copy(); $d->lt($fin); $d->addDays($pas)) {
+            $f = $d->copy()->addDays($pas);
+            $periodeFinie = $finies->filter(fn ($r) => $r->date_fin->gte($d) && $r->date_fin->lt($f));
+            $retardsPeriode = $periodeFinie->filter($estRetard)->count();
+            $tendance[] = [
+                'label' => $d->format('d/m'),
+                'reservations' => $reservations->filter(fn ($r) => $r->date_debut->gte($d) && $r->date_debut->lt($f))->count(),
+                'retours' => $periodeFinie->count(),
+                'retards' => $retardsPeriode,
+                'taux_retard' => $periodeFinie->count() ? round($retardsPeriode / $periodeFinie->count() * 100) : 0,
+            ];
+        }
+
+        $nbRetards = $finies->filter($estRetard)->count();
+        $etats = Reservation::whereBetween('rendu_at', [$debut, $fin])->whereNotNull('etat_retour')
+            ->selectRaw('etat_retour, count(*) as n')->groupBy('etat_retour')->pluck('n', 'etat_retour');
+        $prolongations = Prolongation::whereBetween('created_at', [$debut, $fin]);
+
         $creees = Reservation::whereBetween('created_at', [$debut, $fin]);
         $total = (clone $creees)->count();
         $acceptees = (clone $creees)->whereIn('statut', [Reservation::ACCEPTEE, Reservation::TERMINEE, Reservation::RENDUE])->count();
@@ -93,6 +132,24 @@ class RapportService
             'equipements' => $equipements,
             'categories' => $categories,
             'services' => $services,
+            'retards' => [
+                'retours' => $finies->count(),
+                'retards' => $nbRetards,
+                'taux_retard' => $finies->count() ? round($nbRetards / $finies->count() * 100, 1) : 0,
+                'equipements' => array_slice($retardsParEquipement, 0, 10),
+                'tendance' => $tendance,
+            ],
+            'etats_retour' => [
+                'BON' => (int) ($etats['BON'] ?? 0), 'ABIME' => (int) ($etats['ABIME'] ?? 0), 'EN_PANNE' => (int) ($etats['EN_PANNE'] ?? 0),
+            ],
+            'amendes' => [
+                'total' => (int) Reservation::whereBetween('rendu_at', [$debut, $fin])->sum('amende'),
+                'nb' => Reservation::whereBetween('rendu_at', [$debut, $fin])->where('amende', '>', 0)->count(),
+            ],
+            'prolongations' => [
+                'demandees' => (clone $prolongations)->count(),
+                'acceptees' => (clone $prolongations)->where('statut', Prolongation::ACCEPTEE)->count(),
+            ],
         ];
     }
 }

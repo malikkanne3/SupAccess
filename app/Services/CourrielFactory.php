@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\Attente;
 use App\Models\Equipement;
+use App\Models\Prolongation;
 use App\Models\Reservation;
 use App\Models\User;
 use Carbon\Carbon;
@@ -68,7 +70,7 @@ class CourrielFactory
         $e = $r->equipement;
         $lignes = [
             ['Référence', self::ref($r)],
-            ['Équipement', $e->nom],
+            ['Équipement', $e->nom, $e->vignetteChemin()],
             ['Catégorie', $e->categorie?->nom ?? 'Non classé'],
             ['Quantité', (string) $r->quantite],
             ['Début de la période', self::dateMaj($r->date_debut)],
@@ -94,6 +96,7 @@ class CourrielFactory
         if ($dureeMax > 0) {
             $regles[] = "Un emprunt dure {$dureeMax} jour(s) au maximum.";
         }
+        $regles[] = 'Retard : chaque jour de retard est facturé '.Amende::format(Amende::parJourRetard()).'. Matériel endommagé : amende de '.Amende::format(Amende::dommage()).'.';
         $regles[] = 'Une demande en attente peut être modifiée ou annulée tant que le gestionnaire ne l\'a pas traitée.';
         $regles[] = 'SupAccess vérifie la disponibilité pour vous : une même unité ne peut jamais être réservée deux fois sur la même période.';
         $regles[] = 'Un équipement non rendu à la date de fin déclenche des rappels ; après 3 jours de retard, votre compte est désactivé automatiquement et l\'administration est alertée.';
@@ -229,8 +232,8 @@ class CourrielFactory
         $par = $g ? $g->name : 'Le gestionnaire';
         $lignes = [
             ['Référence', self::ref($r)],
-            ['Équipement demandé', $e->nom],
-            ['Équipement proposé', $alt->nom],
+            ['Équipement demandé', $e->nom, $e->vignetteChemin()],
+            ['Équipement proposé', $alt->nom, $alt->vignetteChemin()],
             ['Catégorie proposée', $alt->categorie?->nom ?? 'Non classé'],
             ['Quantité', (string) $r->quantite],
             ['Début de la période', self::dateMaj($r->date_debut)],
@@ -359,6 +362,7 @@ class CourrielFactory
                 ['titre' => 'Matériel concerné', 'lignes' => array_merge(self::lignes($r, false), [['Relance envoyée par', $par]])],
                 ['titre' => 'Conséquences d\'un retard', 'type' => 'puces', 'puces' => [
                     'L\'équipement compte toujours dans votre limite de réservations actives : vous ne pourrez peut-être pas faire de nouvelle demande.',
+                    'Chaque jour de retard est facturé '.Amende::format(Amende::parJourRetard()).' : l\'amende est calculée au retour du matériel.',
                     'Un retour tardif est pris en compte par l\'IA d\'aide à la décision lors de vos prochaines demandes.',
                     'Après 3 jours de retard, votre compte est désactivé automatiquement et l\'administration est alertée.',
                 ]],
@@ -462,6 +466,7 @@ class CourrielFactory
         $lignesImpact = $impactees->take(10)->map(fn (Reservation $r) => [
             $r->demandeur->name.($r->demandeur->service ? " ({$r->demandeur->service})" : ''),
             "×{$r->quantite}, du ".self::date($r->date_debut).' au '.self::date($r->date_fin),
+            $r->equipement->vignetteChemin(),
         ])->values()->all();
         if ($impactees->count() > 10) {
             $lignesImpact[] = ['Et aussi', ($impactees->count() - 10).' autre(s) réservation(s)'];
@@ -478,7 +483,7 @@ class CourrielFactory
             ],
             'sections' => [
                 ['titre' => 'La panne', 'lignes' => [
-                    ['Équipement', $e->nom],
+                    ['Équipement', $e->nom, $e->vignetteChemin()],
                     ['Unités en panne', (string) $quantite],
                     ['Description', $description],
                     ['Stock total', (string) $e->quantite_totale],
@@ -551,6 +556,279 @@ class CourrielFactory
             'titre' => 'Compte désactivé automatiquement',
             'texte' => "L'IA a désactivé le compte de {$d->name} : l'équipement n'est pas rendu après 3 jours. Le demandeur en a été informé par e-mail. La réactivation reste votre décision, depuis la page « Utilisateurs ».",
         ]] : []);
+    }
+
+    /* ------------------------------------------------------------------ Retour du matériel, sécurité du compte */
+
+    /** Le gestionnaire vient d'enregistrer le retour : le demandeur en est prévenu (état constaté et amende éventuelle). */
+    public static function retourEnregistre(Reservation $r, array $amende): array
+    {
+        $e = $r->equipement;
+        $etats = ['BON' => 'Bon état', 'ABIME' => 'Abîmé', 'EN_PANNE' => 'En panne'];
+        $etat = $etats[$r->etat_retour] ?? 'Bon état';
+        $sections = [
+            ['titre' => 'Votre réservation', 'lignes' => array_merge(self::lignes($r, false), [
+                ['Retour enregistré le', self::dateMaj($r->rendu_at ?? now())],
+                ['État constaté', $etat.($r->note_retour ? ' — '.$r->note_retour : '')],
+            ])],
+        ];
+        $mail = [
+            'objet' => "Retour enregistré : {$e->nom} (".self::ref($r).')',
+            'preheader' => $amende['total'] > 0 ? 'Une amende de '.Amende::format($amende['total']).' est associée à ce retour.' : 'Merci d\'avoir rapporté le matériel.',
+            'etiquette' => 'Retour enregistré',
+            'titre' => 'Votre retour est enregistré',
+            'badge' => $amende['total'] > 0 ? ['texte' => 'Amende à régler', 'ton' => 'red'] : ['texte' => 'Matériel rendu', 'ton' => 'green'],
+            'intro' => ['Le gestionnaire a enregistré le retour de « '.$e->nom.' » ×'.$r->quantite.'. Merci d\'avoir rapporté le matériel.'],
+        ];
+        if ($amende['total'] > 0) {
+            $detail = [];
+            if ($amende['jours'] > 0) {
+                $detail[] = ['Retard', $amende['jours'].' jour(s) × '.Amende::format(Amende::parJourRetard()).' = '.Amende::format($amende['retard'])];
+            }
+            if ($amende['dommage'] > 0) {
+                $detail[] = ['Matériel endommagé', Amende::format($amende['dommage'])];
+            }
+            $detail[] = ['Total à régler', Amende::format($amende['total'])];
+            $mail['alerte'] = ['ton' => 'red', 'titre' => 'Amende : '.Amende::format($amende['total']), 'texte' => 'Rapprochez-vous du gestionnaire pour régler cette amende.'];
+            $sections[] = ['titre' => 'Détail de l\'amende', 'lignes' => $detail];
+        } else {
+            $mail['alerte'] = ['ton' => 'green', 'titre' => 'Aucune amende', 'texte' => 'Le matériel est revenu à temps et en bon état.'];
+        }
+        $mail['sections'] = $sections;
+        $mail['cta'] = ['texte' => 'Voir mes réservations', 'url' => url('/mes-reservations')];
+
+        return $mail;
+    }
+
+    /** Double authentification de l'administrateur : code à saisir après le mot de passe. */
+    public static function codeVerification(User $u, string $code, int $minutes, string $ip, string $appareil): array
+    {
+        return [
+            'objet' => 'Votre code de vérification SupAccess',
+            'preheader' => 'Code à saisir pour terminer votre connexion administrateur.',
+            'etiquette' => 'Double authentification',
+            'titre' => 'Votre code de vérification',
+            'badge' => ['texte' => 'Connexion administrateur', 'ton' => 'purple'],
+            'code' => $code,
+            'intro' => [
+                'Bonjour '.self::prenom($u).', voici le code à saisir pour terminer votre connexion au portail administrateur.',
+                'Il est valable '.$minutes.' minutes et ne peut servir qu\'une seule fois.',
+            ],
+            'alerte' => ['ton' => 'amber', 'titre' => 'Ce n\'était pas vous ?', 'texte' => 'Ne communiquez ce code à personne. Si vous n\'avez pas tenté de vous connecter, changez votre mot de passe sans attendre : quelqu\'un le connaît peut-être.'],
+            'sections' => [['titre' => 'Cette tentative de connexion', 'lignes' => [
+                ['Appareil', $appareil],
+                ['Adresse IP', $ip ?: 'Inconnue'],
+                ['Heure', now()->format('d/m/Y à H:i')],
+            ]]],
+        ];
+    }
+
+    /** Compte bloqué après 5 échecs de connexion : le lien de réinitialisation le débloque. */
+    public static function compteBloque(User $u, string $lien, int $minutes): array
+    {
+        return [
+            'objet' => 'Votre compte SupAccess est bloqué',
+            'preheader' => 'Trop de tentatives de connexion : réinitialisez votre mot de passe pour le débloquer.',
+            'etiquette' => 'Compte bloqué',
+            'titre' => 'Votre compte est bloqué',
+            'badge' => ['texte' => 'Compte bloqué', 'ton' => 'red'],
+            'intro' => [
+                'Bonjour '.self::prenom($u).', 5 tentatives de connexion avec un mauvais mot de passe ont été enregistrées sur votre compte : par sécurité, il a été bloqué.',
+                'Pour le débloquer, choisissez un nouveau mot de passe avec le bouton ci-dessous (lien valable '.$minutes.' minutes).',
+            ],
+            'alerte' => ['ton' => 'amber', 'titre' => 'Ce n\'était pas vous ?', 'texte' => 'Quelqu\'un a peut-être essayé d\'entrer dans votre compte. Choisissez un mot de passe que vous n\'utilisez nulle part ailleurs.'],
+            'cta' => ['texte' => 'Débloquer mon compte', 'url' => $lien],
+            'note' => 'Une fois le nouveau mot de passe enregistré, vous pourrez vous reconnecter normalement.',
+        ];
+    }
+
+    /** Une seule session par compte : une nouvelle connexion a fermé la précédente. */
+    public static function nouvelleConnexion(User $u, string $ip, string $appareil): array
+    {
+        return [
+            'objet' => 'Nouvelle connexion à votre compte SupAccess',
+            'preheader' => 'Votre session précédente a été fermée.',
+            'etiquette' => 'Activité sur votre compte',
+            'titre' => 'Votre compte vient d\'être ouvert ailleurs',
+            'badge' => ['texte' => 'Session remplacée', 'ton' => 'gold'],
+            'intro' => [
+                'Bonjour '.self::prenom($u).', votre compte vient d\'être connecté depuis un autre appareil. Un compte ne peut avoir qu\'une seule session active : la précédente a été fermée.',
+            ],
+            'sections' => [['titre' => 'Cette connexion', 'lignes' => [
+                ['Date', self::dateMaj(now())], ['Appareil', $appareil], ['Adresse IP', $ip],
+            ]]],
+            'alerte' => ['ton' => 'red', 'titre' => 'Ce n\'est pas vous ?', 'texte' => 'Changez immédiatement votre mot de passe : quelqu\'un d\'autre a peut-être accès à votre compte.'],
+            'cta' => ['texte' => 'Changer mon mot de passe', 'url' => url('/mot-de-passe-oublie')],
+        ];
+    }
+
+    /* ------------------------------------------------------------------ Comptes et accès */
+
+    private static function profil(?string $role): string
+    {
+        return match ($role) {
+            User::ADMIN => 'Administrateur',
+            User::GESTIONNAIRE => 'Gestionnaire',
+            default => 'Demandeur',
+        };
+    }
+
+    /** Un administrateur désactive le compte : la personne en est prévenue par mail. */
+    public static function compteDesactiveAdmin(User $u, User $admin): array
+    {
+        return [
+            'objet' => 'Votre compte SupAccess a été désactivé',
+            'preheader' => "L'administration a désactivé votre compte.",
+            'etiquette' => 'Compte désactivé',
+            'titre' => 'Votre compte a été désactivé',
+            'badge' => ['texte' => 'Compte désactivé', 'ton' => 'red'],
+            'intro' => ['Bonjour '.self::prenom($u).', l\'administration de SupAccess ('.$admin->name.') a désactivé votre compte le '.self::date(now()).'.'],
+            'alerte' => [
+                'ton' => 'red',
+                'titre' => 'Ce que cela change',
+                'texte' => 'Vous ne pouvez plus vous connecter à SupAccess ni déposer de demande de réservation tant que votre compte n\'est pas réactivé.',
+            ],
+            'sections' => [
+                ['titre' => 'Votre compte', 'lignes' => [
+                    ['Nom', $u->name], ['Adresse e-mail', $u->email], ['Profil', self::profil($u->role)], ['Désactivé le', self::dateMaj(now())],
+                ]],
+                ['titre' => 'Que faire ?', 'type' => 'puces', 'puces' => [
+                    'Si du matériel est encore en votre possession, rapportez-le au gestionnaire.',
+                    'Pour comprendre cette décision ou demander la réactivation de votre compte, contactez la direction de SUPDECO Dakar.',
+                ]],
+            ],
+            'note' => 'Si vous pensez qu\'il s\'agit d\'une erreur, contactez la direction.',
+        ];
+    }
+
+    public static function compteReactive(User $u, User $admin): array
+    {
+        return [
+            'objet' => 'Votre compte SupAccess est de nouveau actif',
+            'preheader' => 'Vous pouvez vous reconnecter.',
+            'etiquette' => 'Compte réactivé',
+            'titre' => 'Votre compte est de nouveau actif',
+            'badge' => ['texte' => 'Compte actif', 'ton' => 'green'],
+            'intro' => ['L\'administration ('.$admin->name.') a réactivé votre compte SupAccess. Vous pouvez de nouveau vous connecter.'],
+            'cta' => ['texte' => 'Me connecter', 'url' => url(User::urlConnexion($u->role))],
+        ];
+    }
+
+    public static function motDePasseOublie(User $u, string $lien, int $minutes): array
+    {
+        return [
+            'objet' => 'Réinitialisation de votre mot de passe SupAccess',
+            'preheader' => 'Choisissez un nouveau mot de passe : ce lien expire dans '.$minutes.' minutes.',
+            'etiquette' => 'Mot de passe oublié',
+            'titre' => 'Réinitialisez votre mot de passe',
+            'intro' => [
+                'Bonjour '.self::prenom($u).', nous avons reçu une demande de réinitialisation du mot de passe de votre compte SupAccess.',
+                'Ce lien est valable '.$minutes.' minutes et ne peut servir qu\'une seule fois.',
+            ],
+            'cta' => ['texte' => 'Choisir un nouveau mot de passe', 'url' => $lien],
+            'note' => 'Si vous n\'êtes pas à l\'origine de cette demande, ignorez cet e-mail : votre mot de passe actuel reste inchangé.',
+        ];
+    }
+
+    /* ------------------------------------------------------------------ Prolongations, liste d'attente, rappels */
+
+    public static function prolongationDemandee(Prolongation $p): array
+    {
+        $r = $p->reservation;
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Demande de prolongation : {$e->nom} (".self::ref($r).')',
+            'preheader' => "{$p->demandeur->name} demande à garder {$e->nom} plus longtemps.",
+            'etiquette' => 'Prolongation demandée',
+            'titre' => 'Une prolongation est à examiner',
+            'badge' => ['texte' => 'En attente de décision', 'ton' => 'gold'],
+            'intro' => ["{$p->demandeur->name} demande à prolonger sa réservation de « {$e->nom} » jusqu'au ".self::date($p->nouvelle_fin).'.'],
+            'sections' => [['titre' => 'Détails', 'lignes' => [
+                ['Référence', self::ref($r)], ['Équipement', $e->nom, $e->vignetteChemin()], ['Demandeur', $p->demandeur->name],
+                ['Fin actuelle', self::dateMaj($r->date_fin)], ['Nouvelle fin demandée', self::dateMaj($p->nouvelle_fin)],
+                ['Prolongation', self::duree($r->date_fin, $p->nouvelle_fin)], ['Motif', $p->motif ?: 'Non précisé'],
+            ]]],
+            'cta' => ['texte' => 'Examiner la demande', 'url' => url('/demandes?vue=prolongations')],
+        ];
+    }
+
+    public static function prolongationAcceptee(Prolongation $p, ?User $g): array
+    {
+        $r = $p->reservation;
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Prolongation acceptée : {$e->nom}",
+            'preheader' => "Vous pouvez garder {$e->nom} jusqu'au ".self::date($p->nouvelle_fin).'.',
+            'etiquette' => 'Prolongation acceptée',
+            'titre' => 'Votre prolongation est acceptée',
+            'badge' => ['texte' => 'Acceptée', 'ton' => 'green'],
+            'intro' => [($g ? $g->name : 'Le gestionnaire')." a accepté de prolonger votre réservation de « {$e->nom} »."],
+            'alerte' => ['ton' => 'green', 'titre' => 'Nouvelle date de retour', 'texte' => 'Rapportez l\'équipement au plus tard le '.self::date($p->nouvelle_fin).'.'],
+            'sections' => [['titre' => 'Votre réservation', 'lignes' => self::lignes($r, false)]],
+            'cta' => ['texte' => 'Voir ma réservation', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    public static function prolongationRefusee(Prolongation $p, ?User $g, string $raison): array
+    {
+        $r = $p->reservation;
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Prolongation refusée : {$e->nom}",
+            'preheader' => 'Merci de rapporter l\'équipement à la date prévue.',
+            'etiquette' => 'Prolongation refusée',
+            'titre' => 'Votre prolongation n\'a pas été acceptée',
+            'badge' => ['texte' => 'Refusée', 'ton' => 'red'],
+            'intro' => [($g ? $g->name : 'Le gestionnaire')." n'a pas pu accepter la prolongation de votre réservation de « {$e->nom} »."],
+            'alerte' => ['ton' => 'red', 'titre' => 'Motif', 'texte' => $raison],
+            'sections' => [['titre' => 'Votre réservation', 'lignes' => self::lignes($r, false)]],
+            'note' => 'La date de retour reste le '.self::date($r->date_fin).'.',
+            'cta' => ['texte' => 'Voir ma réservation', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    /** Liste d'attente : l'équipement demandé s'est libéré. */
+    public static function disponibleAttente(Attente $a): array
+    {
+        $e = $a->equipement;
+        $lien = url('/reservations/nouvelle?equipement='.$a->equipement_id
+            .'&debut='.urlencode($a->date_debut->format('Y-m-d\TH:i')).'&fin='.urlencode($a->date_fin->format('Y-m-d\TH:i')).'&quantite='.$a->quantite);
+
+        return [
+            'objet' => "Bonne nouvelle : {$e->nom} est de nouveau disponible",
+            'preheader' => 'Réservez vite : premier arrivé, premier servi.',
+            'etiquette' => 'Disponible',
+            'titre' => 'L\'équipement que vous attendiez est libre',
+            'badge' => ['texte' => 'Disponible', 'ton' => 'green'],
+            'intro' => ["« {$e->nom} » est de nouveau disponible sur la période pour laquelle vous aviez demandé à être prévenu."],
+            'alerte' => ['ton' => 'amber', 'titre' => 'Premier arrivé, premier servi', 'texte' => 'Aucune réservation n\'a été faite à votre place : une autre personne peut le réserver avant vous.'],
+            'sections' => [['titre' => 'Votre alerte', 'lignes' => [
+                ['Équipement', $e->nom, $e->vignetteChemin()], ['Quantité', (string) $a->quantite],
+                ['Début', self::dateMaj($a->date_debut)], ['Fin', self::dateMaj($a->date_fin)],
+            ]]],
+            'cta' => ['texte' => 'Réserver maintenant', 'url' => $lien],
+        ];
+    }
+
+    /** Rappel automatique envoyé la veille de la date de retour. */
+    public static function rappelEcheance(Reservation $r): array
+    {
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Rappel : {$e->nom} est à rendre ".($r->date_fin->isToday() ? 'aujourd\'hui' : 'demain'),
+            'preheader' => 'Date limite de retour : '.self::date($r->date_fin).'.',
+            'etiquette' => 'Rappel de retour',
+            'titre' => 'Pensez à rapporter le matériel',
+            'badge' => ['texte' => 'À rendre bientôt', 'ton' => 'gold'],
+            'intro' => ["Votre réservation de « {$e->nom} » ×{$r->quantite} se termine le ".self::date($r->date_fin).'. Merci de le rapporter au gestionnaire à temps.'],
+            'alerte' => ['ton' => 'amber', 'titre' => 'Besoin de plus de temps ?', 'texte' => 'Vous pouvez demander une prolongation depuis « Mes réservations » avant la date de fin. Sans retour à temps, chaque jour de retard est facturé '.Amende::format(Amende::parJourRetard()).'.'],
+            'sections' => [['titre' => 'Votre réservation', 'lignes' => self::lignes($r, false)]],
+            'cta' => ['texte' => 'Voir ma réservation', 'url' => url('/mes-reservations')],
+        ];
     }
 
     /* ------------------------------------------------------------------ Message générique */

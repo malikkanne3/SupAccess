@@ -3,8 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\Equipement;
+use App\Models\Prolongation;
 use App\Models\Reservation;
 use App\Services\RecommendationService;
+use App\Services\Amende;
 use App\Services\ReservationService;
 use DomainException;
 use Illuminate\Http\Request;
@@ -20,9 +22,9 @@ class GestionReservationController extends Controller
     public function index(Request $request)
     {
         $this->service->cloturerExpirees();
-        $vue = in_array($request->vue, ['attente', 'cours', 'retours', 'toutes'], true) ? $request->vue : 'attente';
+        $vue = in_array($request->vue, ['attente', 'cours', 'retours', 'amendes', 'toutes', 'prolongations'], true) ? $request->vue : 'attente';
 
-        $requete = Reservation::with(['equipement.categorie', 'equipementPropose', 'demandeur'])
+        $requete = Reservation::with(['equipement.categorie', 'equipementPropose', 'demandeur', 'prolongationEnCours'])
             ->when($request->filled('q'), function ($q) use ($request) {
                 $mot = '%'.$request->q.'%';
                 $q->where(fn ($w) => $w->whereHas('demandeur', fn ($u) => $u->where('name', 'like', $mot))
@@ -33,6 +35,8 @@ class GestionReservationController extends Controller
             'attente' => (clone $requete)->where('statut', Reservation::EN_ATTENTE)->orderBy('created_at'),
             'cours' => (clone $requete)->whereIn('statut', [Reservation::ACCEPTEE, Reservation::ALTERNATIVE])->orderBy('date_debut'),
             'retours' => (clone $requete)->where('statut', Reservation::TERMINEE)->orderBy('date_fin'),
+            'amendes' => (clone $requete)->where('statut', Reservation::RENDUE)->where('amende', '>', 0)->whereNull('amende_payee_at')->orderBy('rendu_at'),
+            'prolongations' => (clone $requete)->whereRaw('1 = 0'),
             default => (clone $requete)
                 ->when($request->filled('statut') && in_array($request->statut, Reservation::STATUTS, true), fn ($q) => $q->where('statut', $request->statut))
                 ->latest('created_at'),
@@ -70,7 +74,24 @@ class GestionReservationController extends Controller
                 'attente' => Reservation::where('statut', Reservation::EN_ATTENTE)->count(),
                 'cours' => Reservation::whereIn('statut', [Reservation::ACCEPTEE, Reservation::ALTERNATIVE])->count(),
                 'retours' => Reservation::where('statut', Reservation::TERMINEE)->count(),
+                'amendes' => Reservation::where('statut', Reservation::RENDUE)->where('amende', '>', 0)->whereNull('amende_payee_at')->count(),
+                'prolongations' => Prolongation::where('statut', Prolongation::EN_ATTENTE)->count(),
             ],
+            'amendes' => ['retard' => Amende::parJourRetard(), 'dommage' => Amende::dommage()],
+            'prolongations' => Prolongation::with(['reservation.equipement', 'demandeur'])->where('statut', Prolongation::EN_ATTENTE)->orderBy('created_at')->get()
+                ->map(fn (Prolongation $p) => $p->dto() + [
+                    'reservation_id' => $p->reservation_id,
+                    'equipement' => $p->reservation->equipement->nom,
+                    'equipement_photo' => $p->reservation->equipement->vignette_url,
+                    'quantite' => $p->reservation->quantite,
+                    'debut' => $p->reservation->date_debut->format('Y-m-d H:i:s'),
+                    'fin_actuelle' => $p->reservation->date_fin->format('Y-m-d H:i:s'),
+                    'demandeur' => $p->demandeur->name,
+                    'email' => $p->demandeur->email,
+                    'photo_url' => $p->demandeur->photo_url,
+                    // Indication pour le gestionnaire : le stock couvre-t-il la période demandée en plus ?
+                    'possible' => $p->reservation->equipement->quantiteDisponible($p->reservation->date_fin, $p->nouvelle_fin, $p->reservation_id) >= $p->reservation->quantite,
+                ]),
             'q' => $request->q,
             'statut' => $request->statut,
         ]);
@@ -114,7 +135,22 @@ class GestionReservationController extends Controller
 
     public function rendu(Request $request, Reservation $reservation)
     {
-        return $this->agir(fn () => $this->service->marquerRendu($request->user(), $reservation->load('equipement', 'demandeur')), 'Équipement marqué comme rendu.');
+        $data = $request->validate([
+            'etat' => ['nullable', 'in:BON,ABIME,EN_PANNE'],
+            'note' => ['nullable', 'string', 'max:250', 'required_if:etat,ABIME', 'required_if:etat,EN_PANNE'],
+            'quantite_panne' => ['nullable', 'integer', 'min:1'],
+        ], ['note.required_if' => "Décrivez l'état constaté (abîmé ou en panne)."]);
+        $etat = $data['etat'] ?? 'BON';
+
+        return $this->agir(
+            fn () => $this->service->marquerRendu($request->user(), $reservation->load('equipement', 'demandeur'), $etat, $data['note'] ?? null, isset($data['quantite_panne']) ? (int) $data['quantite_panne'] : null),
+            'Retour enregistré'.match ($etat) { 'ABIME' => " : équipement noté comme abîmé.", 'EN_PANNE' => ' : une panne a été créée automatiquement.', default => '.' }
+        );
+    }
+
+    public function amendePayee(Request $request, Reservation $reservation)
+    {
+        return $this->agir(fn () => $this->service->marquerAmendePayee($request->user(), $reservation->load('equipement', 'demandeur')), 'Paiement de l\'amende enregistré.');
     }
 
     public function relancer(Request $request, Reservation $reservation)

@@ -4,11 +4,15 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\CourrielFactory;
+use App\Services\DoubleAuthentification;
+use App\Services\Journal;
 use App\Services\Notifier;
+use App\Services\SecuriteConnexion;
 use App\Services\ReservationService;
 use App\Services\PhotoService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
@@ -27,7 +31,15 @@ class AuthController extends Controller
 
     public function showLogin(Request $request)
     {
-        return Inertia::render('Auth/Login', ['portail' => $this->portail($request)]);
+        $portail = $this->portail($request);
+        $reponse = Inertia::render('Auth/Login', [
+            'portail' => $portail,
+            'action' => '/'.ltrim($request->path(), '/'),   // l'adresse secrète n'est jamais écrite dans le code public
+            'statut' => $request->session()->get('statut'),
+        ])->toResponse($request);
+
+        // Les portails du personnel ne doivent apparaître dans aucun moteur de recherche.
+        return $portail === User::DEMANDEUR ? $reponse : $reponse->header('X-Robots-Tag', 'noindex, nofollow, noarchive');
     }
 
     /**
@@ -56,17 +68,46 @@ class AuthController extends Controller
         }
 
         $utilisateur = User::where('email', $data['email'])->where('role', $portail)->first();
+
+        // Compte bloqué après 5 échecs : même avec le bon mot de passe, seule la réinitialisation le débloque.
+        if ($utilisateur && $utilisateur->bloque_at) {
+            throw ValidationException::withMessages(['email' => 'Ce compte est bloqué après trop de tentatives. Utilisez le lien reçu par e-mail, ou « Mot de passe oublié », pour le débloquer.']);
+        }
+
         if ($utilisateur && ! $utilisateur->actif && Hash::check($data['password'], $utilisateur->password)) {
             throw ValidationException::withMessages(['email' => 'Ce compte est désactivé. Contactez la direction.']);
         }
 
-        if (! Auth::attempt(['email' => $data['email'], 'password' => $data['password'], 'role' => $portail, 'actif' => true], $request->boolean('remember'))) {
+        // Portail administrateur : le mot de passe seul ne connecte pas, un code reçu par e-mail est exigé ensuite.
+        $avecCode = $portail === User::ADMIN && DoubleAuthentification::active();
+        $identifiants = ['email' => $data['email'], 'password' => $data['password'], 'role' => $portail, 'actif' => true];
+        $valides = $avecCode ? Auth::validate($identifiants) : Auth::attempt($identifiants, $request->boolean('remember'));
+
+        if (! $valides) {
             RateLimiter::hit($cle, 60);
+            Journal::noter('connexion_echec', "Connexion refusée sur le portail {$portail} pour l'adresse {$data['email']}.", null, $utilisateur);
+            if ($utilisateur && SecuriteConnexion::echec($utilisateur)) {
+                throw ValidationException::withMessages(['email' => 'Trop de tentatives : votre compte est bloqué. Un e-mail de réinitialisation vient de vous être envoyé pour le débloquer.']);
+            }
             throw ValidationException::withMessages(['email' => 'E-mail ou mot de passe incorrect.']);
         }
 
         RateLimiter::clear($cle);
+        if ($avecCode) {
+            if (! DoubleAuthentification::envoyer($utilisateur, $request)) {
+                throw ValidationException::withMessages(['email' => "Impossible d'envoyer le code de vérification pour le moment. Réessayez dans quelques instants."]);
+            }
+            $request->session()->regenerate();
+            $request->session()->put('2fa', ['user_id' => $utilisateur->id]);
+
+            return redirect('/verification');
+        }
+        if ($portail !== User::DEMANDEUR) {
+            Cookie::queue('portail', $portail, 60 * 24 * 90);   // retrouver son portail si la session expire
+        }
         $request->session()->regenerate();
+        SecuriteConnexion::ouvrirSession($request, $request->user());   // une seule session : la précédente est fermée
+        Journal::noter('connexion', 'Connexion sur le portail '.$portail.'.', null, $request->user());
 
         return redirect()->intended('/tableau-de-bord');
     }
@@ -84,9 +125,10 @@ class AuthController extends Controller
             'email' => ['required', 'email', 'max:190', 'unique:users,email'],
             'service' => ['nullable', 'string', 'max:120'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
-            // Photo facultative à l'inscription : elle permet à l'école d'identifier l'emprunteur en cas de problème avec le matériel.
-            'photo' => ['nullable', ...PhotoService::REGLES],
+            // Photo obligatoire à l'inscription : elle permet à l'école d'identifier l'emprunteur en cas de problème avec le matériel.
+            'photo' => ['required', ...PhotoService::REGLES],
         ], PhotoService::MESSAGES + [
+            'photo.required' => 'Ajoutez votre photo pour créer votre compte : elle est obligatoire.',
             'name.required' => 'Saisissez votre nom complet.',
             'email.required' => 'Saisissez votre adresse e-mail.',
             'email.unique' => 'Un compte existe déjà avec cette adresse e-mail.',
@@ -103,9 +145,7 @@ class AuthController extends Controller
             'actif' => true,
         ]);
 
-        if ($request->hasFile('photo')) {
-            $photos->enregistrer($user, $request->file('photo'));
-        }
+        $photos->enregistrer($user, $request->file('photo'));
 
         // Mail de bienvenue (un échec d'envoi ne bloque jamais l'inscription).
         Notifier::envoyer(
@@ -115,6 +155,7 @@ class AuthController extends Controller
 
         Auth::login($user);
         $request->session()->regenerate();
+        SecuriteConnexion::ouvrirSession($request, $user, false);
 
         return redirect('/tableau-de-bord')->with('success', 'Bienvenue sur SupAccess, '.$user->name.' !');
     }
@@ -122,6 +163,10 @@ class AuthController extends Controller
     public function logout(Request $request)
     {
         $portail = User::urlConnexion($request->user()?->role);
+        Journal::noter('deconnexion', 'Déconnexion.');
+        if ($request->user()) {
+            User::whereKey($request->user()->id)->update(['derniere_activite_at' => null]);   // plus de session ouverte
+        }
 
         Auth::logout();
         $request->session()->invalidate();

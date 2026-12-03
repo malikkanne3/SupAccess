@@ -28,7 +28,7 @@ const envoyer = () => form.post('/inscription', { forceFormData: true, onFinish:
 
         <form @submit.prevent="envoyer" novalidate>
             <div class="fld">
-                <PhotoPicker v-model="form.photo" :erreur="form.errors.photo" titre="Votre photo" aide="Recommandée : elle permet à l'école de vous identifier en cas de problème avec le matériel emprunté. Vous pourrez la changer plus tard." />
+                <PhotoPicker v-model="form.photo" :erreur="form.errors.photo" titre="Votre photo (obligatoire)" aide="Obligatoire : elle permet à l'école de vous identifier en cas de problème avec le matériel emprunté. Vous pourrez la changer plus tard." />
             </div>
 
             <div class="fld">

@@ -35,6 +35,7 @@ class PhotosTest extends TestCase
         return $this->post('/inscription', array_merge([
             'name' => 'Awa Diop', 'email' => 'awa@test.sn', 'service' => 'L3',
             'password' => 'secret123', 'password_confirmation' => 'secret123',
+            'photo' => UploadedFile::fake()->image('moi.jpg', 300, 300),
         ], $extra));
     }
 
@@ -48,13 +49,14 @@ class PhotosTest extends TestCase
         $this->assertSame('/storage/'.$u->photo, $u->photo_url);
     }
 
-    public function test_la_photo_est_facultative_a_l_inscription(): void
+    public function test_la_photo_est_obligatoire_a_l_inscription(): void
     {
-        $this->inscription()->assertRedirect('/tableau-de-bord');
+        $this->post('/inscription', [
+            'name' => 'Awa Diop', 'email' => 'awa@test.sn', 'service' => 'L3',
+            'password' => 'secret123', 'password_confirmation' => 'secret123',
+        ])->assertSessionHasErrors('photo');
 
-        $u = User::where('email', 'awa@test.sn')->firstOrFail();
-        $this->assertNull($u->photo);
-        $this->assertNull($u->photo_url);
+        $this->assertDatabaseMissing('users', ['email' => 'awa@test.sn']);   // pas de compte, donc pas de connexion possible
     }
 
     public function test_l_inscription_refuse_un_fichier_qui_n_est_pas_une_image(): void

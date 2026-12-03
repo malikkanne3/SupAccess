@@ -1,0 +1,4 @@
+Correctif : 2 fichiers à extraire à la racine du projet.
+Puis SUPPRIMER l'ancien fichier mal placé : app/Http/Controllers/JournalController.php
+(le bon est app/Http/Controllers/Admin/JournalController.php)
+Ensuite : php artisan test

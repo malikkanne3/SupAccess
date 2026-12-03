@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import Icon from '../Components/Icon.vue';
+import EquipThumb from '../Components/EquipThumb.vue';
 import Avatar from '../Components/Avatar.vue';
 import StatusBadge from '../Components/StatusBadge.vue';
 import Num from '../Components/Num.vue';
@@ -45,6 +46,10 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
 
     <!-- ===================== DEMANDEUR ===================== -->
     <template v-if="role === 'demandeur'">
+        <div v-if="data.bloque" class="banner red">
+            <Icon name="alert" :size="20" />
+            <div><b>Vos nouvelles réservations sont bloquées.</b> Vous avez cumulé trop de retards récents : rapportez le matériel en retard et contactez le gestionnaire pour être débloqué.</div>
+        </div>
         <section class="hello">
             <Avatar :photo="user.photo_url" :nom="user.name" :initiales="user.initiales" :size="68" />
             <div class="grow">
@@ -79,7 +84,7 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
         <Link v-for="r in data.en_cours" :key="r.id" href="/mes-reservations?statut=ACCEPTEE" class="now">
             <span class="live" aria-hidden="true" />
             <div class="grow">
-                <div class="b">À utiliser en ce moment : {{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
+                <div class="b">À utiliser en ce moment : <EquipThumb :photo="r.equipement.vignette" :taille="28" />{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
                 <div class="small muted">Jusqu'au {{ fmtDate(r.date_fin) }} à {{ fmtTime(r.date_fin) }} (il reste {{ restant(r.date_fin) }}). Rapportez-le au gestionnaire à la fin.</div>
             </div>
             <Icon name="right" :size="18" class="chev" />
@@ -118,7 +123,7 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
                         <Link v-for="(r, i) in data.prochaines" :key="r.id" :href="`/mes-reservations?statut=${r.statut}`" class="link-row rise" :style="{ '--i': i }">
                             <div class="dbox"><b>{{ jourDuMois(r.date_debut) }}</b><small>{{ moisCourt(r.date_debut) }}</small></div>
                             <div class="grow">
-                                <div class="b" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
+                                <div class="b" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"><EquipThumb :photo="r.equipement.vignette" :taille="28" />{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
                                 <div class="small muted">{{ fmtRange(r.date_debut, r.date_fin) }} · {{ dans(r.date_debut) }}</div>
                             </div>
                             <StatusBadge :s="r.statut" />
@@ -150,7 +155,7 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
                     <div v-if="!data.catalogue.length" class="empty">Aucun équipement au catalogue pour le moment.</div>
                     <div class="list">
                         <div v-for="(e, i) in data.catalogue" :key="e.id" class="item rise" :style="{ '--i': i }">
-                            <Link :href="`/equipements/${e.id}`" class="nm"><div class="b">{{ e.nom }}</div><div class="small muted">{{ e.categorie?.nom || 'Sans catégorie' }}</div></Link>
+                            <Link :href="`/equipements/${e.id}`" class="nm"><div class="b"><EquipThumb :photo="e.vignette" :taille="28" />{{ e.nom }}</div><div class="small muted">{{ e.categorie?.nom || 'Sans catégorie' }}</div></Link>
                             <Link :href="`/reservations/nouvelle?equipement=${e.id}`" class="btn btn-soft btn-sm">Réserver</Link>
                         </div>
                     </div>
@@ -199,7 +204,7 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
                     <div v-for="(r, i) in data.attente" :key="r.id" class="item rise" :style="{ '--i': i }">
                         <Avatar :photo="r.photo_url" :nom="r.demandeur" :size="42" zoom :sous="r.service || ''" />
                         <Link :href="`/demandes?q=${encodeURIComponent(r.demandeur)}`" class="nm">
-                            <div class="b">{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
+                            <div class="b"><EquipThumb :photo="r.equipement.vignette" :taille="28" />{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
                             <div class="small muted" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ r.demandeur }}<span v-if="r.service"> ({{ r.service }})</span> — {{ fmtRange(r.date_debut, r.date_fin) }}</div>
                         </Link>
                         <span class="chip" :class="iaChip[r.ia][1]" style="flex: none"><Icon name="sparkle" :size="13" /> IA : {{ iaChip[r.ia][0] }}</span>
@@ -228,7 +233,7 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
                 <div v-for="(r, i) in data.retours" :key="r.id" class="item rise" :style="{ '--i': i }">
                     <Avatar :photo="r.photo_url" :nom="r.demandeur" :size="42" zoom :sous="r.email" />
                     <Link href="/demandes?vue=retours" class="nm">
-                        <div class="b">{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
+                        <div class="b"><EquipThumb :photo="r.equipement.vignette" :taille="28" />{{ r.equipement.nom }} <span class="muted">×{{ r.quantite }}</span></div>
                         <div class="small muted">{{ r.demandeur }} — devait être rendu le {{ fmtDate(r.date_fin) }} (retard : {{ retardTxt(r) }})</div>
                     </Link>
                     <StatusBadge :s="r.statut" />
@@ -290,7 +295,7 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
                             <Avatar :photo="r.photo_url" :nom="r.demandeur" :initiales="r.initiales" :size="42" zoom :off="!r.actif" :sous="r.email" />
                             <Link :href="`/admin/utilisateurs?q=${encodeURIComponent(r.email)}`" class="nm">
                                 <div class="b">{{ r.demandeur }} <span v-if="!r.actif" class="chip gray">Compte désactivé</span></div>
-                                <div class="small muted" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ r.equipement.nom }} ×{{ r.quantite }} — retard : {{ retardTxt(r) }}</div>
+                                <div class="small muted" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"><EquipThumb :photo="r.equipement.vignette" :taille="28" />{{ r.equipement.nom }} ×{{ r.quantite }} — retard : {{ retardTxt(r) }}</div>
                             </Link>
                         </div>
                     </div>

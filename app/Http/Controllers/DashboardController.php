@@ -21,13 +21,13 @@ class DashboardController extends Controller
         $data = match ($user->role) {
             User::GESTIONNAIRE => $this->gestionnaire($ia),
             User::ADMIN => $this->admin($rapports, $service),
-            default => $this->demandeur($user, $service),
+            default => $this->demandeur($user, $service, $ia),
         };
 
         return Inertia::render('Dashboard', ['role' => $user->role, 'data' => $data]);
     }
 
-    private function demandeur(User $user, ReservationService $service): array
+    private function demandeur(User $user, ReservationService $service, RecommendationService $ia): array
     {
         $mes = $user->reservations()->with('equipement')->get();
         $compte = fn (string $s) => $mes->where('statut', $s)->count();
@@ -36,6 +36,7 @@ class DashboardController extends Controller
         return [
             'actives' => $user->reservationsActives()->count(),
             'limite' => $service->limite(),
+            'bloque' => $ia->estBloque($user->id),
             'en_attente' => $compte(Reservation::EN_ATTENTE),
             'acceptees' => $compte(Reservation::ACCEPTEE),
             'total' => $mes->count(),

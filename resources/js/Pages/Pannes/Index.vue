@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import EquipThumb from '../../Components/EquipThumb.vue';
 import Icon from '../../Components/Icon.vue';
 import Modal from '../../Components/Modal.vue';
 import SearchBox from '../../Components/SearchBox.vue';
@@ -57,7 +58,7 @@ const resoudre = (id) => router.post(`/pannes/${id}/resoudre`, {}, { preserveScr
                 <tr v-if="!pannes.length"><td colspan="6" class="empty"><Icon name="check-circle" :size="36" /><b>Aucune panne enregistrée</b>Le parc fonctionne normalement.</td></tr>
                 <tr v-else-if="!liste.length"><td colspan="6" class="empty">Aucune panne ne correspond à votre recherche.</td></tr>
                 <tr v-for="(p, i) in liste" :key="p.id" class="rise" :style="{ '--i': i }">
-                    <td class="b main"><Link :href="`/equipements/${p.equipement_id}`">{{ p.equipement }}</Link></td>
+                    <td class="b main"><EquipThumb :photo="p.equipement_photo" :taille="34" /><Link :href="`/equipements/${p.equipement_id}`">{{ p.equipement }}</Link></td>
                     <td data-label="Exemplaires">{{ p.quantite }}</td>
                     <td data-label="Description">{{ p.description }}</td>
                     <td data-label="Déclarée">{{ fmtDate(p.declaree) }}</td>

@@ -5,6 +5,7 @@ import Icon from '../../Components/Icon.vue';
 import Avatar from '../../Components/Avatar.vue';
 import Modal from '../../Components/Modal.vue';
 import PhotoPicker from '../../Components/PhotoPicker.vue';
+import NotificationsPush from '../../Components/NotificationsPush.vue';
 import Num from '../../Components/Num.vue';
 import { fmtDate, forceMotDePasse, LIBELLES_FORCE, ROLES } from '../../utils';
 
@@ -113,6 +114,8 @@ const LIBELLES = LIBELLES_FORCE;
                 <div class="fld"><label class="f" for="mdp2">Confirmation</label><input id="mdp2" v-model="mdp.password_confirmation" :type="voirMdp ? 'text' : 'password'" class="in" autocomplete="new-password" /></div>
                 <button class="btn" :disabled="mdp.processing"><Icon name="lock" :size="17" /> Changer le mot de passe</button>
             </form>
+
+            <NotificationsPush />
 
             <div v-reveal class="card">
                 <div class="pf-sec"><span class="ic"><Icon name="sparkle" :size="19" /></span><div><h3>Raccourcis</h3><p>Accès rapide à vos pages principales</p></div></div>

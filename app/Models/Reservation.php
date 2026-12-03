@@ -6,6 +6,7 @@ use DomainException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Reservation extends Model
 {
@@ -24,14 +25,16 @@ class Reservation extends Model
 
     protected $fillable = [
         'equipement_id', 'user_id', 'gestionnaire_id', 'equipement_propose_id', 'quantite',
-        'date_debut', 'date_fin', 'motif', 'statut', 'motif_refus', 'rendu_at', 'alerte_admin_at',
+        'date_debut', 'date_fin', 'motif', 'statut', 'motif_refus', 'rendu_at', 'alerte_admin_at', 'etat_retour', 'note_retour', 'jours_retard', 'amende', 'amende_payee_at', 'rappel_veille_at',
     ];
 
     protected $casts = [
         'date_debut' => 'datetime',
         'date_fin' => 'datetime',
         'rendu_at' => 'datetime',
+        'amende_payee_at' => 'datetime',
         'alerte_admin_at' => 'datetime',
+        'rappel_veille_at' => 'datetime',
         'quantite' => 'integer',
     ];
 
@@ -47,12 +50,23 @@ class Reservation extends Model
 
     public function demandeur(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'user_id');
+        return $this->belongsTo(User::class, 'user_id')->withTrashed();
     }
 
     public function gestionnaire(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'gestionnaire_id');
+        return $this->belongsTo(User::class, 'gestionnaire_id')->withTrashed();
+    }
+
+    public function prolongations(): HasMany
+    {
+        return $this->hasMany(Prolongation::class);
+    }
+
+    /** Demande de prolongation en attente de décision (au plus une à la fois). */
+    public function prolongationEnCours(): HasOne
+    {
+        return $this->hasOne(Prolongation::class)->where('statut', Prolongation::EN_ATTENTE)->latestOfMany();
     }
 
     public function recommandations(): HasMany
@@ -122,15 +136,24 @@ class Reservation extends Model
             'date_debut' => $this->date_debut->format('Y-m-d H:i:s'),
             'date_fin' => $this->date_fin->format('Y-m-d H:i:s'),
             'rendu_at' => $this->rendu_at?->format('Y-m-d H:i:s'),
+            'etat_retour' => $this->etat_retour,
+            'note_retour' => $this->note_retour,
+            'jours_retard' => (int) $this->jours_retard,
+            'amende' => (int) $this->amende,
+            'amende_payee' => $this->amende_payee_at !== null,
+            'amende_en_cours' => \App\Services\Amende::enCours($this),
+            'prolongation' => $this->relationLoaded('prolongationEnCours') ? $this->prolongationEnCours?->dto() : null,
             'created_at' => $this->created_at?->format('Y-m-d H:i:s'),
             'equipement' => $this->equipement ? [
                 'id' => $this->equipement->id,
                 'nom' => $this->equipement->nom,
                 'image_url' => $this->equipement->image_url,
+                'vignette' => $this->equipement->vignette_url,
             ] : null,
             'propose' => $this->equipementPropose ? [
                 'id' => $this->equipementPropose->id,
                 'nom' => $this->equipementPropose->nom,
+                'vignette' => $this->equipementPropose->vignette_url,
             ] : null,
         ];
     }

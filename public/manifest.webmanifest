@@ -1,0 +1,15 @@
+{
+    "name": "SupAccess",
+    "short_name": "SupAccess",
+    "description": "Réservation d'équipements du Groupe Supdeco",
+    "start_url": "/tableau-de-bord",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#08193f",
+    "theme_color": "#08193f",
+    "lang": "fr",
+    "icons": [
+        { "src": "/brand/mark-256.png", "sizes": "256x256", "type": "image/png" },
+        { "src": "/brand/mark-1024.png", "sizes": "1024x1024", "type": "image/png" }
+    ]
+}

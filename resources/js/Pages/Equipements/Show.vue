@@ -40,7 +40,7 @@ const resoudre = (id) => router.post(`/pannes/${id}/resoudre`, {}, { preserveScr
 
     <div class="grid g-main">
         <div>
-            <div class="hero-img"><img v-if="e.image_url" :src="e.image_url" :alt="e.nom" /><Icon v-else name="box" :size="90" /></div>
+            <div class="hero-img"><template v-if="e.image_url"><img :src="e.image_url" alt="" class="pic-bg" aria-hidden="true" /><img :src="e.image_url" :alt="e.nom" class="pic-main" /></template><Icon v-else name="box" :size="90" /></div>
             <div v-if="role === 'gestionnaire'" class="card mt">
                 <h3>Historique d'utilisation</h3>
                 <div v-if="!historique.length" class="empty">Cet équipement n'a pas encore été utilisé.</div>

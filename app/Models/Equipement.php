@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Carbon\Carbon;
+use App\Services\PhotoThumbs;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -17,6 +18,12 @@ class Equipement extends Model
     public function categorie(): BelongsTo
     {
         return $this->belongsTo(Categorie::class);
+    }
+
+    /** Une salle = équipement d'une catégorie dont le nom commence par « Salle » (ex. « Salles »). */
+    public function estSalle(): bool
+    {
+        return str_starts_with(mb_strtolower((string) $this->categorie?->nom), 'salle');
     }
 
     public function reservations(): HasMany
@@ -37,6 +44,17 @@ class Equipement extends Model
     public function getImageUrlAttribute(): ?string
     {
         return $this->image ? Storage::disk('public')->url($this->image) : null;
+    }
+
+    /** Miniature légère (listes, tableaux) ; chemin absolu pour les e-mails. */
+    public function getVignetteUrlAttribute(): ?string
+    {
+        return PhotoThumbs::url($this->image);
+    }
+
+    public function vignetteChemin(): ?string
+    {
+        return PhotoThumbs::absolu($this->image);
     }
 
     public function quantiteEnPanne(): int
@@ -94,6 +112,7 @@ class Equipement extends Model
             'nom' => $this->nom,
             'description' => $this->description,
             'image_url' => $this->image_url,
+            'vignette' => $this->vignette_url,
             'categorie' => $this->categorie ? ['id' => $this->categorie->id, 'nom' => $this->categorie->nom] : null,
         ];
     }
@@ -106,6 +125,7 @@ class Equipement extends Model
             'nom' => $this->nom,
             'description' => $this->description,
             'image_url' => $this->image_url,
+            'vignette' => $this->vignette_url,
             'categorie' => $this->categorie ? ['id' => $this->categorie->id, 'nom' => $this->categorie->nom] : null,
             'quantite_totale' => $this->quantite_totale,
             'quantite_disponible' => $dispo,

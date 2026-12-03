@@ -66,7 +66,7 @@ const liste = computed(() => {
         <article v-for="(e, i) in liste" :key="e.id" class="eq rise" :style="{ '--i': i }">
             <Link :href="`/equipements/${e.id}`" class="stretch" :aria-label="`Voir ${e.nom}`" />
             <div class="pic">
-                <img v-if="e.image_url" :src="e.image_url" :alt="e.nom" loading="lazy" />
+                <template v-if="e.image_url"><img :src="e.image_url" alt="" class="pic-bg" aria-hidden="true" loading="lazy" /><img :src="e.image_url" :alt="e.nom" class="pic-main" loading="lazy" /></template>
                 <Icon v-else name="box" :size="54" />
                 <StatusBadge v-if="gestion" :s="e.etat" />
             </div>

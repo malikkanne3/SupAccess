@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
 import Icon from '../Components/Icon.vue';
 import Avatar from '../Components/Avatar.vue';
@@ -13,6 +13,10 @@ const ouvert = ref(false);
 const toast = ref(null);
 let minuterie;
 let compteur = 0;
+
+// Compteurs « en direct » : initialisés par le serveur, puis mis à jour par le sondage ci-dessous.
+const live = reactive({ non_lues: page.props.non_lues || 0, en_attente: page.props.en_attente || 0, prolongations: page.props.prolongations || 0, dernier: page.props.dernier_notif || 0 });
+watch(() => [page.props.non_lues, page.props.en_attente, page.props.prolongations], ([a, b, c]) => { live.non_lues = a || 0; live.en_attente = b || 0; live.prolongations = c || 0; });
 
 const MENUS = {
     demandeur: [
@@ -37,6 +41,7 @@ const MENUS = {
         ['/tableau-de-bord', 'Tableau de bord', 'home'],
         ['/admin/utilisateurs', 'Utilisateurs', 'users'],
         ['/admin/rapports', 'Rapports', 'chart'],
+        ['/admin/journal', "Journal d'activité", 'shield'],
         ['/admin/parametres', 'Paramètres', 'sliders'],
         ['/profil', 'Mon profil', 'user'],
     ],
@@ -60,8 +65,8 @@ const retour = computed(() => retourParDefaut(page.url));
 const surProfil = computed(() => actif('/profil'));
 
 const badge = (href) => {
-    if (href === '/notifications' && page.props.non_lues) return page.props.non_lues;
-    if (href === '/demandes' && page.props.en_attente) return page.props.en_attente;
+    if (href === '/notifications' && live.non_lues) return live.non_lues;
+    if (href === '/demandes' && (live.en_attente || live.prolongations)) return live.en_attente + live.prolongations;
     return 0;
 };
 
@@ -82,6 +87,46 @@ watch(
 );
 
 router.on('navigate', () => (ouvert.value = false));
+
+// Notifications en temps réel : toutes les 8 secondes (onglet visible), on récupère compteurs et nouveautés
+// sans recharger la page. Les pages concernées se rafraîchissent d'elles-mêmes quand une notification arrive.
+const PAGES_LIVE = ['Dashboard', 'Notifications/Index', 'Reservations/Gestion', 'Reservations/Mes', 'Pannes/Index', 'Calendrier/Index'];
+let sondage;
+async function interroger() {
+    if (document.hidden) return;
+    try {
+        const rep = await fetch(`/notifications/live?apres=${live.dernier}`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        if (rep.status === 401) {
+            // Le compte s'est connecté ailleurs : cette session est fermée, retour au portail de connexion.
+            const j = await rep.json().catch(() => ({}));
+            window.location.href = j.redirection || '/connexion';
+            return;
+        }
+        if (!rep.ok) return; // erreur passagère : on réessaiera
+        const d = await rep.json();
+        live.non_lues = d.non_lues;
+        live.en_attente = d.en_attente;
+        live.prolongations = d.prolongations;
+        if (d.nouvelles.length) {
+            const n = d.nouvelles[d.nouvelles.length - 1];
+            toast.value = { type: n.type === 'danger' ? 'error' : 'success', texte: d.nouvelles.length > 1 ? `${d.nouvelles.length} nouvelles notifications` : n.message, id: ++compteur };
+            clearTimeout(minuterie);
+            minuterie = setTimeout(() => (toast.value = null), 6000);
+            if (PAGES_LIVE.includes(page.component)) router.reload({ preserveScroll: true, preserveState: true });
+        }
+        live.dernier = Math.max(live.dernier, d.dernier_id);
+    } catch {
+        /* réseau indisponible : silence */
+    }
+}
+onMounted(() => {
+    sondage = setInterval(interroger, 8000);
+    document.addEventListener('visibilitychange', interroger);
+});
+onBeforeUnmount(() => {
+    clearInterval(sondage);
+    document.removeEventListener('visibilitychange', interroger);
+});
 const deconnexion = () => router.post('/deconnexion');
 </script>
 
@@ -92,7 +137,7 @@ const deconnexion = () => router.post('/deconnexion');
         <aside class="side" :class="{ open: ouvert }">
             <div class="brand">
                 <div>
-                    <img src="/brand/logo-complet-fond-bleu.png" alt="SupAccess, SUPDECO Dakar" class="brand-img" />
+                    <Link href="/tableau-de-bord" class="brand-link" aria-label="SupAccess : retour au tableau de bord"><img src="/brand/logo-complet-fond-bleu.png" alt="SupAccess, SUPDECO Dakar" class="brand-img" /></Link>
                     <small>{{ ROLES[user.role] }}</small>
                 </div>
             </div>
@@ -126,7 +171,7 @@ const deconnexion = () => router.post('/deconnexion');
                 <span class="date">{{ aujourdhui }}</span>
                 <Link v-if="user.role !== 'admin'" href="/notifications" class="bell" aria-label="Notifications">
                     <Icon name="bell" :size="20" />
-                    <i v-if="page.props.non_lues">{{ page.props.non_lues }}</i>
+                    <i v-if="live.non_lues">{{ live.non_lues }}</i>
                 </Link>
                 <Link href="/profil" class="top-av" aria-label="Mon profil"><Avatar :photo="user.photo_url" :nom="user.name" :initiales="user.initiales" :size="40" ring /></Link>
             </header>

@@ -29,11 +29,62 @@ class ReservationService
         return (int) Parametre::valeur(Parametre::DUREE_MAX_JOURS, 7);
     }
 
+    /** Durée maximale d'une réservation de salle (3 jours par défaut). */
+    public function dureeMaxSallesJours(): int
+    {
+        return (int) Parametre::valeur(Parametre::DUREE_MAX_SALLES_JOURS, 3);
+    }
+
+    /** Total (FCFA) des amendes enregistrées au retour et pas encore payées par ce demandeur. */
+    public function amendesImpayees(int $userId): int
+    {
+        return (int) Reservation::where('user_id', $userId)
+            ->where('statut', Reservation::RENDUE)
+            ->where('amende', '>', 0)
+            ->whereNull('amende_payee_at')
+            ->sum('amende');
+    }
+
+    /** Le gestionnaire enregistre le paiement d'une amende : le demandeur peut de nouveau réserver s'il n'a plus rien à régler. */
+    public function marquerAmendePayee(User $g, Reservation $r): void
+    {
+        if ($r->statut !== Reservation::RENDUE || (int) $r->amende <= 0) {
+            throw new DomainException("Cette réservation n'a pas d'amende à régler.");
+        }
+        if ($r->amende_payee_at) {
+            throw new DomainException('Cette amende est déjà enregistrée comme payée.');
+        }
+        $r->update(['amende_payee_at' => now()]);
+
+        Journal::noter('amende_payee', 'Amende de '.Amende::format((int) $r->amende)." payée par {$r->demandeur->name} (« {$r->equipement->nom} »).", $r, $g);
+
+        $reste = $this->amendesImpayees($r->user_id);
+        Notifier::envoyer(
+            $r->demandeur,
+            'Votre amende de '.Amende::format((int) $r->amende).' est enregistrée comme payée.'
+                .($reste > 0 ? ' Il vous reste '.Amende::format($reste).' à régler avant de pouvoir réserver.' : ' Vous pouvez de nouveau réserver.'),
+            'success', '/mes-reservations', false
+        );
+    }
+
     /* ------------------------------------------------------------------ Règles métier */
 
     public function verifierRegles(User $user, Equipement $e, int $quantite, Carbon $debut, Carbon $fin, ?int $ignorerId = null): void
     {
         $erreurs = [];
+
+        // Blocage après plusieurs retards (seuil réglé par l'admin dans « Paramètres »).
+        if ($this->ia->estBloque($user->id)) {
+            throw ValidationException::withMessages(['equipement_id' => 'Vos réservations sont bloquées : vous avez cumulé '
+                .$this->ia->retardsRecents($user->id).' retard(s) récent(s). Rapportez le matériel en retard et contactez le gestionnaire pour être débloqué.']);
+        }
+
+        // Amendes impayées : aucune nouvelle réservation, même s'il reste des réservations actives disponibles dans la limite.
+        $impayees = $this->amendesImpayees($user->id);
+        if ($impayees > 0) {
+            throw ValidationException::withMessages(['equipement_id' => 'Vous avez '.Amende::format($impayees).' d\'amende(s) impayée(s). '
+                .'Réglez-les auprès du gestionnaire pour pouvoir réserver de nouveau.']);
+        }
 
         if ($quantite < 1) {
             $erreurs['quantite'] = 'La quantité doit être au moins 1.';
@@ -47,6 +98,11 @@ class ReservationService
         $max = $this->dureeMaxJours();
         if ($max > 0 && ! isset($erreurs['date_fin']) && $debut->diffInMinutes($fin) > $max * 1440) {
             $erreurs['date_fin'] = "La durée d'un emprunt est limitée à {$max} jour(s).";
+        }
+        // Une salle ne se réserve pas plus de 3 jours (règle propre aux salles).
+        $maxSalle = $this->dureeMaxSallesJours();
+        if ($maxSalle > 0 && $e->estSalle() && ! isset($erreurs['date_fin']) && $debut->diffInMinutes($fin) > $maxSalle * 1440) {
+            $erreurs['date_fin'] = "Une salle ne peut pas être réservée plus de {$maxSalle} jour(s).";
         }
 
         if (! $erreurs) {
@@ -153,6 +209,7 @@ class ReservationService
         }
         $r->annuler('Annulée par le demandeur');
         Notifier::gestionnaires("{$user->name} a annulé sa réservation de {$r->equipement->nom}.", 'warning', '/demandes', false);
+        $this->liberer($r->equipement_id);
     }
 
     /** Option A : le demandeur confirme ou refuse l'alternative ; un refus annule la réservation. */
@@ -166,6 +223,7 @@ class ReservationService
         if (! $accepte) {
             $r->annuler("Alternative « {$alt->nom} » refusée par le demandeur");
             Notifier::gestionnaires("{$user->name} a refusé l'alternative « {$alt->nom} » : la réservation est annulée.", 'warning', '/demandes');
+            $this->liberer($r->equipement_id);
             return;
         }
 
@@ -191,6 +249,7 @@ class ReservationService
             }
             $r->accepter($g);
             $this->ia->decision($r, 'ACCEPTEE');
+            Journal::noter('demande_acceptee', "Demande acceptée : {$r->equipement->nom} ×{$r->quantite} pour {$r->demandeur->name} (du {$r->date_debut->format('d/m/Y H:i')} au {$r->date_fin->format('d/m/Y H:i')}).", $r, $g);
             Notifier::envoyer($r->demandeur, "Bonne nouvelle : votre réservation de {$r->equipement->nom} (du {$r->date_debut->format('d/m H:i')} au {$r->date_fin->format('d/m H:i')}) est acceptée.", 'success', '/mes-reservations', true, CourrielFactory::acceptee($r, $g));
         });
     }
@@ -201,6 +260,8 @@ class ReservationService
         $r->refuser($g, $raison);
         $this->ia->decision($r, $etait === Reservation::EN_ATTENTE ? 'REFUSEE' : 'ANNULEE');
         $verbe = $etait === Reservation::EN_ATTENTE ? 'refusée' : 'annulée';
+        Journal::noter('demande_refusee', "Demande {$verbe} : {$r->equipement->nom} ×{$r->quantite} de {$r->demandeur->name}. Motif : {$raison}", $r, $g);
+        $this->liberer($r->equipement_id);
         Notifier::envoyer($r->demandeur, "Votre réservation de {$r->equipement->nom} a été {$verbe}. Motif : {$raison}", 'danger', '/mes-reservations', true, CourrielFactory::refusee($r, $g, $raison, $etait !== Reservation::EN_ATTENTE));
     }
 
@@ -218,14 +279,43 @@ class ReservationService
         }
         $r->update(['statut' => Reservation::ALTERNATIVE, 'equipement_propose_id' => $alt->id, 'gestionnaire_id' => $g->id]);
         $this->ia->decision($r, 'ALTERNATIVE');
+        Journal::noter('alternative_proposee', "Alternative proposée à {$r->demandeur->name} : « {$alt->nom} » à la place de « {$r->equipement->nom} ».", $r, $g);
         $alt->loadMissing('categorie');
         Notifier::envoyer($r->demandeur, "Le gestionnaire vous propose « {$alt->nom} » à la place de {$r->equipement->nom}. Confirmez ou refusez depuis « Mes réservations ».", 'warning', '/mes-reservations', true, CourrielFactory::alternative($r, $alt, $g));
     }
 
-    public function marquerRendu(User $g, Reservation $r): void
+    public const ETATS_RETOUR = ['BON' => 'bon état', 'ABIME' => 'abîmé', 'EN_PANNE' => 'en panne'];
+
+    /**
+     * Retour du matériel avec son état : BON, ABIME (noté) ou EN_PANNE (une panne est alors créée automatiquement).
+     */
+    public function marquerRendu(User $g, Reservation $r, string $etat = 'BON', ?string $note = null, ?int $quantitePanne = null): void
     {
+        if (! array_key_exists($etat, self::ETATS_RETOUR)) {
+            $etat = 'BON';
+        }
         $r->marquerRendu($g);
-        Notifier::envoyer($r->demandeur, "Le retour de {$r->equipement->nom} est enregistré. Merci !", 'success', '/mes-reservations', false);
+        $amende = Amende::pourRetour($r, $etat, $r->rendu_at ?? now());
+        $r->update(['etat_retour' => $etat, 'note_retour' => $note, 'jours_retard' => $amende['jours'], 'amende' => $amende['total']]);
+
+        Journal::noter('retour_enregistre', "Retour de « {$r->equipement->nom} » ×{$r->quantite} ({$r->demandeur->name}) : ".self::ETATS_RETOUR[$etat].($note ? ". {$note}" : '').($amende['total'] > 0 ? ' Amende : '.Amende::format($amende['total']).'.' : '.'), $r, $g);
+
+        if ($etat === 'EN_PANNE') {
+            try {
+                $q = max(1, min($quantitePanne ?: $r->quantite, $r->quantite));
+                app(PanneService::class)->declarer($r->equipement, $q, 'Constatée au retour (RES-'.str_pad((string) $r->id, 5, '0', STR_PAD_LEFT).') : '.($note ?: 'équipement rendu en panne'));
+            } catch (DomainException $e) {
+                // tous les exemplaires étaient déjà déclarés en panne : rien de plus à créer
+            }
+        }
+
+        // Le demandeur reçoit un e-mail : retour enregistré, état constaté et amende éventuelle.
+        Notifier::envoyer(
+            $r->demandeur,
+            "Le retour de {$r->equipement->nom} est enregistré".($amende['total'] > 0 ? ' — amende : '.Amende::format($amende['total']).'.' : '. Merci !'),
+            $amende['total'] > 0 ? 'warning' : 'success', '/mes-reservations', true, CourrielFactory::retourEnregistre($r->fresh(['equipement.categorie', 'demandeur']), $amende)
+        );
+        $this->liberer($r->equipement_id);
     }
 
     public function relancer(Reservation $r, ?User $g = null): void
@@ -254,6 +344,8 @@ class ReservationService
                 $r->annuler('Demande expirée (non traitée avant la fin de la période)');
                 Notifier::envoyer($r->demandeur, "Votre demande pour {$r->equipement->nom} a expiré faute de traitement avant la fin de la période.", 'info', '/mes-reservations', false);
             });
+
+        $this->rappelerEcheances();
 
         $this->traiterRetardsLongs();
 
@@ -308,5 +400,42 @@ class ReservationService
         }
 
         return $traitees;
+    }
+
+    /**
+     * Rappel automatique la veille du retour (dans les 24 h avant la date de fin), une seule fois par réservation.
+     * Seuls les emprunts d'au moins 24 h sont concernés : un emprunt de quelques heures se rend le jour même.
+     */
+    public function rappelerEcheances(): int
+    {
+        $n = 0;
+        Reservation::with(['equipement.categorie', 'demandeur'])->where('statut', Reservation::ACCEPTEE)
+            ->whereNull('rappel_veille_at')->where('date_fin', '>', now())->where('date_fin', '<=', now()->addDay())->get()
+            ->each(function (Reservation $r) use (&$n) {
+                if ($r->date_debut->diffInHours($r->date_fin) < 24 || ! $r->demandeur || ! $r->demandeur->actif) {
+                    return;
+                }
+                if (Reservation::whereKey($r->id)->whereNull('rappel_veille_at')->update(['rappel_veille_at' => now()]) === 0) {
+                    return;
+                }
+                Notifier::envoyer(
+                    $r->demandeur,
+                    "Rappel : {$r->equipement->nom} est à rendre le {$r->date_fin->format('d/m/Y à H:i')}. Besoin de plus de temps ? Demandez une prolongation.",
+                    'warning', '/mes-reservations', true, CourrielFactory::rappelEcheance($r)
+                );
+                $n++;
+            });
+
+        return $n;
+    }
+
+    /** Un équipement vient de se libérer : on prévient ceux de la liste d'attente (sans jamais bloquer l'action en cours). */
+    private function liberer(int $equipementId): void
+    {
+        try {
+            app(ListeAttenteService::class)->verifier($equipementId);
+        } catch (\Throwable $e) {
+            Log::warning('SupAccess : liste d\'attente non vérifiée — '.$e->getMessage());
+        }
     }
 }

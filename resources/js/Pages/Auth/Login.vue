@@ -4,12 +4,11 @@ import { Head, Link, useForm } from '@inertiajs/vue3';
 import AuthShell from '../../Components/AuthShell.vue';
 import Icon from '../../Components/Icon.vue';
 
-// Un portail par rôle : /connexion (demandeur), /gestionnaire/connexion, /admin/connexion.
-const props = defineProps({ portail: { type: String, default: 'demandeur' } });
+// Un portail par rôle : /connexion (demandeur) ; gestionnaire et admin ont une adresse secrète fournie par le serveur.
+const props = defineProps({ portail: { type: String, default: 'demandeur' }, statut: { type: String, default: null }, action: { type: String, default: '/connexion' } });
 
 const PORTAILS = {
     demandeur: {
-        action: '/connexion',
         head: 'Connexion',
         titre: "Le matériel de l'école, réservé en deux minutes.",
         texte: 'Projecteurs, ordinateurs, switchs, salles de réunion : faites votre demande et suivez sa validation.',
@@ -27,7 +26,6 @@ const PORTAILS = {
         note: '',
     },
     gestionnaire: {
-        action: '/gestionnaire/connexion',
         head: 'Connexion gestionnaire',
         titre: "Gardez le parc d'équipements sous contrôle.",
         texte: 'Traitez les demandes, suivez les retours et déclarez les pannes depuis un seul espace.',
@@ -41,7 +39,6 @@ const PORTAILS = {
         note: "Votre compte est créé par l'administration. En cas de problème d'accès, contactez la direction.",
     },
     admin: {
-        action: '/admin/connexion',
         head: 'Connexion administration',
         titre: "L'administration de SupAccess.",
         texte: "Gérez les comptes, les rôles et les règles de réservation, et suivez l'utilisation du matériel.",
@@ -63,7 +60,7 @@ const PORTAILS = {
 const c = computed(() => PORTAILS[props.portail] || PORTAILS.demandeur);
 const form = useForm({ email: '', password: '', remember: false });
 const voir = ref(false);
-const envoyer = () => form.post(c.value.action, { onFinish: () => form.reset('password') });
+const envoyer = () => form.post(props.action, { onFinish: () => form.reset('password') });
 </script>
 
 <template>
@@ -72,6 +69,7 @@ const envoyer = () => form.post(c.value.action, { onFinish: () => form.reset('pa
         <div v-if="c.etiquette" class="portal-tag"><Icon :name="c.icone" :size="16" /> {{ c.etiquette }}</div>
         <h2>{{ c.h2 }}</h2>
         <p class="sub">{{ c.sous }}</p>
+        <div v-if="statut" class="banner blue" role="status"><Icon name="check-circle" :size="20" /><div>{{ statut }}</div></div>
 
         <form @submit.prevent="envoyer" novalidate>
             <div class="fld">
@@ -93,7 +91,10 @@ const envoyer = () => form.post(c.value.action, { onFinish: () => form.reset('pa
                 </div>
                 <div v-if="form.errors.password" class="err">{{ form.errors.password }}</div>
             </div>
-            <label class="check" style="margin-bottom: 20px"><input v-model="form.remember" type="checkbox" /> Rester connecté</label>
+            <div class="row between wrap" style="margin-bottom: 20px">
+                <label class="check"><input v-model="form.remember" type="checkbox" /> Rester connecté</label>
+                <Link href="/mot-de-passe-oublie" class="small b">Mot de passe oublié ?</Link>
+            </div>
             <button class="btn btn-lg btn-block" :disabled="form.processing">
                 <span>Se connecter</span><Icon name="arrow-right" :size="18" class="arrow" />
             </button>

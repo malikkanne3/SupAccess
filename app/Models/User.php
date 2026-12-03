@@ -2,26 +2,36 @@
 
 namespace App\Models;
 
-use Illuminate\Foundation\Auth\User as Authenticatable;
+use App\Services\CourrielFactory;
+use App\Services\Notifier;
+use App\Services\Portails;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Foundation\Auth\User as Authenticatable;
 
 /**
  * Classe User du diagramme. Demandeur, Gestionnaire et Admin sont des rôles (héritage → colonne `role`).
  */
 class User extends Authenticatable
 {
+    use SoftDeletes;
+
     public const DEMANDEUR = 'demandeur';
     public const GESTIONNAIRE = 'gestionnaire';
     public const ADMIN = 'admin';
     public const ROLES = [self::DEMANDEUR, self::GESTIONNAIRE, self::ADMIN];
 
-    protected $fillable = ['name', 'email', 'password', 'role', 'service', 'photo', 'actif'];
+    protected $fillable = ['name', 'email', 'password', 'role', 'service', 'photo', 'actif', 'created_by'];
 
-    protected $hidden = ['password', 'remember_token'];
+    protected $hidden = ['password', 'remember_token', 'code_2fa'];
 
     protected $casts = [
         'email_verified_at' => 'datetime',
         'actif' => 'boolean',
+        'bloque_at' => 'datetime',
+        'code_2fa_expire_at' => 'datetime',
+        'code_2fa_envoye_at' => 'datetime',
+        'derniere_activite_at' => 'datetime',
     ];
 
     
@@ -60,11 +70,29 @@ class User extends Authenticatable
     /** Page de connexion propre à chaque rôle (un portail par rôle). */
     public static function urlConnexion(?string $role): string
     {
-        return match ($role) {
-            self::ADMIN => '/admin/connexion',
-            self::GESTIONNAIRE => '/gestionnaire/connexion',
-            default => '/connexion',
-        };
+        return Portails::url($role);
+    }
+
+    /**
+     * Règle de suppression : un admin peut supprimer les gestionnaires et les demandeurs,
+     * mais un compte admin seulement s'il l'a créé lui-même. Jamais son propre compte.
+     */
+    public function peutEtreSupprimePar(User $admin): bool
+    {
+        if ($this->id === $admin->id) {
+            return false;
+        }
+
+        return $this->role !== self::ADMIN || (int) $this->created_by === $admin->id;
+    }
+
+    /** Mail de réinitialisation aux couleurs de SupAccess (remplace la notification Laravel, qui est en anglais). */
+    public function sendPasswordResetNotification($token): void
+    {
+        $lien = url('/reinitialiser-mot-de-passe/'.$token).'?email='.urlencode($this->email);
+        $minutes = (int) config('auth.passwords.'.config('auth.defaults.passwords').'.expire', 60);
+
+        Notifier::courriel($this, CourrielFactory::motDePasseOublie($this, $lien, $minutes));
     }
 
     public function aRole(string ...$roles): bool

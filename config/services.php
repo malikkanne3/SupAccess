@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    // Service Python du Random Forest (dossier ml/). Vide = règles seules.
+    'ml' => [
+        'url' => env('ML_SERVICE_URL'),
+    ],
+
 ];
