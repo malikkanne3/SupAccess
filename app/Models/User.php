@@ -23,14 +23,12 @@ class User extends Authenticatable
 
     protected $fillable = ['name', 'email', 'password', 'role', 'service', 'photo', 'actif', 'created_by'];
 
-    protected $hidden = ['password', 'remember_token', 'code_2fa'];
+    protected $hidden = ['password', 'remember_token'];
 
     protected $casts = [
         'email_verified_at' => 'datetime',
         'actif' => 'boolean',
         'bloque_at' => 'datetime',
-        'code_2fa_expire_at' => 'datetime',
-        'code_2fa_envoye_at' => 'datetime',
         'derniere_activite_at' => 'datetime',
     ];
 
@@ -71,6 +69,12 @@ class User extends Authenticatable
     public static function urlConnexion(?string $role): string
     {
         return Portails::url($role);
+    }
+
+    /** Équipements mis en favoris (demandeur). */
+    public function favoris(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Equipement::class, 'favoris', 'user_id', 'equipement_id')->withTimestamps();
     }
 
     /**

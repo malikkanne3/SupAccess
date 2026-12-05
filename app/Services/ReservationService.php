@@ -35,36 +35,27 @@ class ReservationService
         return (int) Parametre::valeur(Parametre::DUREE_MAX_SALLES_JOURS, 3);
     }
 
-    /** Total (FCFA) des amendes enregistrées au retour et pas encore payées par ce demandeur. */
+    /** Total (FCFA) des amendes enregistrées au retour et pas encore payées. */
     public function amendesImpayees(int $userId): int
     {
-        return (int) Reservation::where('user_id', $userId)
-            ->where('statut', Reservation::RENDUE)
-            ->where('amende', '>', 0)
-            ->whereNull('amende_payee_at')
-            ->sum('amende');
+        return (int) Reservation::where('user_id', $userId)->where('amende', '>', 0)->whereNull('amende_payee_at')->sum('amende');
     }
 
-    /** Le gestionnaire enregistre le paiement d'une amende : le demandeur peut de nouveau réserver s'il n'a plus rien à régler. */
+    /** Le gestionnaire enregistre le paiement d'une amende : le demandeur peut de nouveau réserver. */
     public function marquerAmendePayee(User $g, Reservation $r): void
     {
-        if ($r->statut !== Reservation::RENDUE || (int) $r->amende <= 0) {
-            throw new DomainException("Cette réservation n'a pas d'amende à régler.");
+        if ((int) $r->amende <= 0) {
+            throw new DomainException("Cette réservation n'a pas d'amende.");
         }
         if ($r->amende_payee_at) {
-            throw new DomainException('Cette amende est déjà enregistrée comme payée.');
+            throw new DomainException('Cette amende est déjà marquée comme payée.');
         }
+
         $r->update(['amende_payee_at' => now()]);
+        $r->loadMissing('equipement', 'demandeur');
 
-        Journal::noter('amende_payee', 'Amende de '.Amende::format((int) $r->amende)." payée par {$r->demandeur->name} (« {$r->equipement->nom} »).", $r, $g);
-
-        $reste = $this->amendesImpayees($r->user_id);
-        Notifier::envoyer(
-            $r->demandeur,
-            'Votre amende de '.Amende::format((int) $r->amende).' est enregistrée comme payée.'
-                .($reste > 0 ? ' Il vous reste '.Amende::format($reste).' à régler avant de pouvoir réserver.' : ' Vous pouvez de nouveau réserver.'),
-            'success', '/mes-reservations', false
-        );
+        Journal::noter('amende_payee', 'Amende de '.Amende::format((int) $r->amende)." payée par {$r->demandeur->name} ({$r->equipement->nom}).", $r, $g);
+        Notifier::envoyer($r->demandeur, 'Votre amende de '.Amende::format((int) $r->amende).' est enregistrée comme payée. Vous pouvez de nouveau réserver.', 'success', '/mes-reservations', false);
     }
 
     /* ------------------------------------------------------------------ Règles métier */
@@ -79,11 +70,11 @@ class ReservationService
                 .$this->ia->retardsRecents($user->id).' retard(s) récent(s). Rapportez le matériel en retard et contactez le gestionnaire pour être débloqué.']);
         }
 
-        // Amendes impayées : aucune nouvelle réservation, même s'il reste des réservations actives disponibles dans la limite.
+        // Amende impayée : aucune nouvelle réservation tant qu'elle n'est pas réglée (même s'il reste des réservations dans la limite).
         $impayees = $this->amendesImpayees($user->id);
         if ($impayees > 0) {
-            throw ValidationException::withMessages(['equipement_id' => 'Vous avez '.Amende::format($impayees).' d\'amende(s) impayée(s). '
-                .'Réglez-les auprès du gestionnaire pour pouvoir réserver de nouveau.']);
+            throw ValidationException::withMessages(['equipement_id' => 'Vous avez une amende impayée de '.Amende::format($impayees)
+                .'. Réglez-la auprès du gestionnaire pour pouvoir réserver de nouveau.']);
         }
 
         if ($quantite < 1) {
@@ -95,14 +86,13 @@ class ReservationService
         if ($debut->lt(now()->subMinutes(10))) {
             $erreurs['date_debut'] = 'La date de début ne peut pas être dans le passé.';
         }
-        $max = $this->dureeMaxJours();
-        if ($max > 0 && ! isset($erreurs['date_fin']) && $debut->diffInMinutes($fin) > $max * 1440) {
-            $erreurs['date_fin'] = "La durée d'un emprunt est limitée à {$max} jour(s).";
-        }
-        // Une salle ne se réserve pas plus de 3 jours (règle propre aux salles).
+        $e->loadMissing('categorie');
         $maxSalle = $this->dureeMaxSallesJours();
-        if ($maxSalle > 0 && $e->estSalle() && ! isset($erreurs['date_fin']) && $debut->diffInMinutes($fin) > $maxSalle * 1440) {
+        $max = $this->dureeMaxJours();
+        if ($e->estSalle() && $maxSalle > 0 && ! isset($erreurs['date_fin']) && $debut->diffInMinutes($fin) > $maxSalle * 1440) {
             $erreurs['date_fin'] = "Une salle ne peut pas être réservée plus de {$maxSalle} jour(s).";
+        } elseif ($max > 0 && ! isset($erreurs['date_fin']) && $debut->diffInMinutes($fin) > $max * 1440) {
+            $erreurs['date_fin'] = "La durée d'un emprunt est limitée à {$max} jour(s).";
         }
 
         if (! $erreurs) {
@@ -282,6 +272,33 @@ class ReservationService
         Journal::noter('alternative_proposee', "Alternative proposée à {$r->demandeur->name} : « {$alt->nom} » à la place de « {$r->equipement->nom} ».", $r, $g);
         $alt->loadMissing('categorie');
         Notifier::envoyer($r->demandeur, "Le gestionnaire vous propose « {$alt->nom} » à la place de {$r->equipement->nom}. Confirmez ou refusez depuis « Mes réservations ».", 'warning', '/mes-reservations', true, CourrielFactory::alternative($r, $alt, $g));
+    }
+
+    /**
+     * Remise du matériel au demandeur, enregistrée par le gestionnaire (souvent après avoir scanné le QR code de l'équipement).
+     * Possible à partir de 12 h avant le début de la réservation.
+     */
+    public function marquerRemis(User $g, Reservation $r): void
+    {
+        if ($r->statut !== Reservation::ACCEPTEE) {
+            throw new DomainException('Seule une réservation acceptée peut être remise au demandeur.');
+        }
+        if ($r->remis_at) {
+            throw new DomainException('La remise de cette réservation est déjà enregistrée.');
+        }
+        if ($r->date_debut->gt(now()->addHours(12))) {
+            throw new DomainException('Cette réservation commence le '.$r->date_debut->format('d/m/Y à H:i').' : la remise est possible 12 h avant le début.');
+        }
+
+        $r->update(['remis_at' => now(), 'remis_par' => $g->id]);
+        $r->loadMissing('equipement.categorie', 'demandeur');
+
+        Journal::noter('remise_enregistree', "Remise de « {$r->equipement->nom} » ×{$r->quantite} à {$r->demandeur->name} (retour attendu le {$r->date_fin->format('d/m/Y H:i')}).", $r, $g);
+        Notifier::envoyer(
+            $r->demandeur,
+            "La remise de {$r->equipement->nom} est enregistrée : à rapporter au plus tard le {$r->date_fin->format('d/m à H:i')}.",
+            'info', '/mes-reservations', true, CourrielFactory::remiseEnregistree($r)
+        );
     }
 
     public const ETATS_RETOUR = ['BON' => 'bon état', 'ABIME' => 'abîmé', 'EN_PANNE' => 'en panne'];

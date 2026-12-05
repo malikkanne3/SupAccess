@@ -600,29 +600,6 @@ class CourrielFactory
         return $mail;
     }
 
-    /** Double authentification de l'administrateur : code à saisir après le mot de passe. */
-    public static function codeVerification(User $u, string $code, int $minutes, string $ip, string $appareil): array
-    {
-        return [
-            'objet' => 'Votre code de vérification SupAccess',
-            'preheader' => 'Code à saisir pour terminer votre connexion administrateur.',
-            'etiquette' => 'Double authentification',
-            'titre' => 'Votre code de vérification',
-            'badge' => ['texte' => 'Connexion administrateur', 'ton' => 'purple'],
-            'code' => $code,
-            'intro' => [
-                'Bonjour '.self::prenom($u).', voici le code à saisir pour terminer votre connexion au portail administrateur.',
-                'Il est valable '.$minutes.' minutes et ne peut servir qu\'une seule fois.',
-            ],
-            'alerte' => ['ton' => 'amber', 'titre' => 'Ce n\'était pas vous ?', 'texte' => 'Ne communiquez ce code à personne. Si vous n\'avez pas tenté de vous connecter, changez votre mot de passe sans attendre : quelqu\'un le connaît peut-être.'],
-            'sections' => [['titre' => 'Cette tentative de connexion', 'lignes' => [
-                ['Appareil', $appareil],
-                ['Adresse IP', $ip ?: 'Inconnue'],
-                ['Heure', now()->format('d/m/Y à H:i')],
-            ]]],
-        ];
-    }
-
     /** Compte bloqué après 5 échecs de connexion : le lien de réinitialisation le débloque. */
     public static function compteBloque(User $u, string $lien, int $minutes): array
     {
@@ -659,6 +636,40 @@ class CourrielFactory
             ]]],
             'alerte' => ['ton' => 'red', 'titre' => 'Ce n\'est pas vous ?', 'texte' => 'Changez immédiatement votre mot de passe : quelqu\'un d\'autre a peut-être accès à votre compte.'],
             'cta' => ['texte' => 'Changer mon mot de passe', 'url' => url('/mot-de-passe-oublie')],
+        ];
+    }
+
+    /** Remise du matériel au demandeur : preuve de ce qui a été remis, quand, et de la date de retour. */
+    public static function remiseEnregistree(Reservation $r): array
+    {
+        $e = $r->equipement;
+
+        return [
+            'objet' => "Remise enregistrée : {$e->nom} (".self::ref($r).')',
+            'preheader' => 'À rapporter au plus tard le '.self::date($r->date_fin).'.',
+            'etiquette' => 'Remise du matériel',
+            'titre' => 'Le matériel vous a été remis',
+            'badge' => ['texte' => 'Matériel remis', 'ton' => 'blue'],
+            'intro' => ['Le gestionnaire a enregistré la remise de « '.$e->nom.' » ×'.$r->quantite.' à votre nom. Vous en êtes responsable jusqu\'à son retour.'],
+            'alerte' => ['ton' => 'amber', 'titre' => 'À rapporter avant le '.self::date($r->date_fin),
+                'texte' => 'Chaque jour de retard est facturé '.Amende::format(Amende::parJourRetard()).' ; un matériel endommagé entraîne une amende de '.Amende::format(Amende::dommage()).'.'],
+            'sections' => [['titre' => 'Votre réservation', 'lignes' => array_merge(self::lignes($r, false), [['Remis le', self::dateMaj($r->remis_at ?? now())]])]],
+            'cta' => ['texte' => 'Voir mes réservations', 'url' => url('/mes-reservations')],
+        ];
+    }
+
+    /** Double authentification : code à usage unique envoyé après le mot de passe de l'administrateur. */
+    public static function codeConnexion(User $u, string $code, int $minutes, string $appareil, string $ip): array
+    {
+        return [
+            'objet' => 'Votre code de connexion SupAccess : '.$code,
+            'preheader' => 'Code valable '.$minutes.' minutes.',
+            'etiquette' => 'Vérification en deux étapes',
+            'titre' => 'Votre code : '.substr($code, 0, 3).' '.substr($code, 3),
+            'intro' => ['Bonjour '.self::prenom($u).', voici le code à saisir pour terminer votre connexion à l\'espace administration. Il est valable '.$minutes.' minutes et ne sert qu\'une fois.'],
+            'sections' => [['titre' => 'Cette tentative de connexion', 'lignes' => [['Date', self::dateMaj(now())], ['Appareil', $appareil], ['Adresse IP', $ip]]]],
+            'alerte' => ['ton' => 'red', 'titre' => 'Ce n\'est pas vous ?', 'texte' => 'Ne communiquez ce code à personne. Si vous n\'avez pas essayé de vous connecter, changez votre mot de passe sans attendre.'],
+            'note' => 'Aucun membre de SupAccess ne vous demandera jamais ce code.',
         ];
     }
 

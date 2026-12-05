@@ -8,7 +8,7 @@ self.addEventListener('push', (event) => {
     event.waitUntil(self.registration.showNotification(d.title || 'SupAccess', {
         body: d.body || '',
         icon: '/brand/apple-touch-icon.png',
-        badge: '/brand/favicon-64.png',
+        badge: '/brand/badge-notification.png',   // silhouette blanche sur fond transparent : Android n'affiche que la forme dans la barre d'état
         data: { url: d.url || '/notifications' },
     }));
 });

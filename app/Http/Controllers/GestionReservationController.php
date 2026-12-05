@@ -97,6 +97,11 @@ class GestionReservationController extends Controller
         ]);
     }
 
+    public function amendePayee(Request $request, Reservation $reservation)
+    {
+        return $this->agir(fn () => $this->service->marquerAmendePayee($request->user(), $reservation->load('equipement', 'demandeur')), 'Amende enregistrée comme payée. Le demandeur est prévenu.');
+    }
+
     /** JSON : équipements libres sur la période de la réservation (modale « Proposer un autre équipement »). */
     public function alternatives(Reservation $reservation)
     {
@@ -133,6 +138,14 @@ class GestionReservationController extends Controller
         return $this->agir(fn () => $this->service->proposerAlternative($request->user(), $reservation->load('equipement', 'demandeur'), (int) $data['equipement_id']), 'Alternative proposée : en attente de la réponse du demandeur.');
     }
 
+    public function remise(Request $request, Reservation $reservation)
+    {
+        return $this->agir(
+            fn () => $this->service->marquerRemis($request->user(), $reservation->load('equipement', 'demandeur')),
+            'Remise enregistrée. Le demandeur en est informé par e-mail.'
+        );
+    }
+
     public function rendu(Request $request, Reservation $reservation)
     {
         $data = $request->validate([
@@ -146,11 +159,6 @@ class GestionReservationController extends Controller
             fn () => $this->service->marquerRendu($request->user(), $reservation->load('equipement', 'demandeur'), $etat, $data['note'] ?? null, isset($data['quantite_panne']) ? (int) $data['quantite_panne'] : null),
             'Retour enregistré'.match ($etat) { 'ABIME' => " : équipement noté comme abîmé.", 'EN_PANNE' => ' : une panne a été créée automatiquement.', default => '.' }
         );
-    }
-
-    public function amendePayee(Request $request, Reservation $reservation)
-    {
-        return $this->agir(fn () => $this->service->marquerAmendePayee($request->user(), $reservation->load('equipement', 'demandeur')), 'Paiement de l\'amende enregistré.');
     }
 
     public function relancer(Request $request, Reservation $reservation)

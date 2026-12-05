@@ -10,97 +10,69 @@ use App\Services\SecuriteConnexion;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cookie;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
 /** Deuxième étape de connexion de l'administrateur : saisie du code reçu par e-mail. */
 class DoubleAuthController extends Controller
 {
-    /** Administrateur qui a validé son mot de passe et attend son code (jamais connecté à ce stade). */
-    private function candidat(Request $request): ?User
-    {
-        $id = $request->session()->get('2fa.user_id');
-
-        return $id ? User::where('id', $id)->where('role', User::ADMIN)->where('actif', true)->first() : null;
-    }
-
     public function formulaire(Request $request)
     {
-        $u = $this->candidat($request);
+        $u = DoubleAuthentification::utilisateur($request);
         if (! $u) {
-            return redirect('/connexion');
+            return redirect(Portails::url(User::ADMIN))->with('statut', 'Votre vérification a expiré : reconnectez-vous.');
         }
 
-        return Inertia::render('Auth/Verification', [
-            'email' => DoubleAuthentification::masquer($u->email),
-            'duree' => DoubleAuthentification::DUREE_MINUTES,
-            'renvoi_dans' => DoubleAuthentification::secondesAvantRenvoi($u),
-            'statut' => $request->session()->get('statut'),
-        ]);
+        [$avant, $domaine] = array_pad(explode('@', $u->email, 2), 2, '');
+
+        return Inertia::render('Auth/CodeVerification', [
+            'action' => DoubleAuthentification::url(),
+            'email' => Str::substr($avant, 0, 2).str_repeat('•', max(2, strlen($avant) - 2)).'@'.$domaine,
+            'minutes' => DoubleAuthentification::MINUTES,
+            'attente' => DoubleAuthentification::secondesAvantRenvoi($request),
+            'renvoye' => (bool) $request->session()->get('renvoye'),
+        ])->toResponse($request)->header('X-Robots-Tag', 'noindex, nofollow, noarchive');
     }
 
     public function verifier(Request $request)
     {
-        $u = $this->candidat($request);
-        if (! $u) {
-            return redirect('/connexion');
+        $data = $request->validate(['code' => ['required', 'string']], ['code.required' => 'Saisissez le code à 6 chiffres reçu par e-mail.']);
+
+        try {
+            $u = DoubleAuthentification::verifier($request, $data['code']);
+        } catch (ValidationException $e) {
+            // Tentative annulée (expirée ou trop d'essais) : retour à la première étape.
+            if (! DoubleAuthentification::etat($request)) {
+                return redirect(Portails::url(User::ADMIN))->with('statut', collect($e->errors())->flatten()->first());
+            }
+            throw $e;
         }
 
-        $request->merge(['code' => preg_replace('/\s+/', '', (string) $request->input('code'))]);
-        $data = $request->validate(['code' => ['required', 'digits:6']], [
-            'code.required' => 'Saisissez le code reçu par e-mail.',
-            'code.digits' => 'Le code contient 6 chiffres.',
-        ]);
+        $remember = (bool) DoubleAuthentification::etat($request)['remember'];
+        $request->session()->forget('double_auth');
 
-        switch (DoubleAuthentification::verifier($u, $data['code'])) {
-            case 'ok':
-                return $this->ouvrir($request, $u);
-            case 'incorrect':
-                throw ValidationException::withMessages(['code' => 'Code incorrect. Il vous reste '.DoubleAuthentification::essaisRestants($u).' essai(s).']);
-            case 'expire':
-                throw ValidationException::withMessages(['code' => 'Ce code a expiré. Demandez-en un nouveau avec « Renvoyer le code ».']);
-            default:
-                $request->session()->forget('2fa');
+        Auth::login($u, $remember);
+        $request->session()->regenerate();
+        SecuriteConnexion::ouvrirSession($request, $u);
+        Journal::noter('connexion', 'Connexion sur le portail admin (vérification en deux étapes réussie).', null, $u);
+        Cookie::queue('portail', User::ADMIN, 60 * 24 * 90);
 
-                return redirect(Portails::url(User::ADMIN))->withErrors(['email' => 'Trop de codes incorrects. Reconnectez-vous pour recevoir un nouveau code.']);
-        }
+        return redirect()->intended('/tableau-de-bord');
     }
 
     public function renvoyer(Request $request)
     {
-        $u = $this->candidat($request);
+        $u = DoubleAuthentification::utilisateur($request);
         if (! $u) {
-            return redirect('/connexion');
+            return redirect(Portails::url(User::ADMIN))->with('statut', 'Votre vérification a expiré : reconnectez-vous.');
         }
-        if (DoubleAuthentification::secondesAvantRenvoi($u) > 0) {
-            throw ValidationException::withMessages(['code' => 'Patientez quelques secondes avant de demander un nouveau code.']);
-        }
-        if (! DoubleAuthentification::envoyer($u, $request)) {
-            throw ValidationException::withMessages(['code' => "Impossible d'envoyer le code pour le moment. Réessayez dans quelques instants."]);
+        if (DoubleAuthentification::secondesAvantRenvoi($request) > 0) {
+            throw ValidationException::withMessages(['code' => 'Patientez un instant avant de demander un nouveau code.']);
         }
 
-        return redirect('/verification')->with('statut', 'Un nouveau code vient de vous être envoyé.');
-    }
+        DoubleAuthentification::demarrer($request, $u, (bool) DoubleAuthentification::etat($request)['remember']);
 
-    public function annuler(Request $request)
-    {
-        if ($u = $this->candidat($request)) {
-            DoubleAuthentification::effacer($u);
-        }
-        $request->session()->forget('2fa');
-
-        return redirect(Portails::url(User::ADMIN));
-    }
-
-    private function ouvrir(Request $request, User $u)
-    {
-        Auth::login($u);   // pas de « se souvenir de moi » pour l'administrateur : le code est exigé à chaque connexion
-        $request->session()->forget('2fa');
-        $request->session()->regenerate();
-        Cookie::queue('portail', User::ADMIN, 60 * 24 * 90);
-        SecuriteConnexion::ouvrirSession($request, $u);
-        Journal::noter('connexion', 'Connexion sur le portail admin (double authentification validée).', null, $u);
-
-        return redirect()->intended('/tableau-de-bord');
+        return redirect(DoubleAuthentification::url())->with('renvoye', true);
     }
 }

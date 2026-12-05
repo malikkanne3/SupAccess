@@ -22,6 +22,12 @@ class SecuriteEtAmendesTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['supaccess.double_authentification_admin' => false]);   // la double authentification a ses propres tests
+    }
+
     private function user(string $role, ?string $email = null): User
     {
         return User::create(['name' => 'Test '.$role, 'email' => $email ?? $role.'-'.uniqid().'@test.sn', 'password' => Hash::make('secret123'), 'role' => $role, 'actif' => true]);

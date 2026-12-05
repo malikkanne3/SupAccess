@@ -15,15 +15,46 @@ class Equipement extends Model
 
     protected $casts = ['quantite_totale' => 'integer'];
 
+    /** Chaque équipement reçoit un code court unique : c'est ce qui est encodé dans le QR code de son étiquette. */
+    protected static function booted(): void
+    {
+        static::creating(function (Equipement $e) {
+            if (! $e->code) {
+                $e->code = self::genererCode();
+            }
+        });
+    }
+
+    public static function genererCode(): string
+    {
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // sans 0/O ni 1/I/L : lisible sur une étiquette
+        do {
+            $code = '';
+            for ($i = 0; $i < 8; $i++) {
+                $code .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+            }
+        } while (self::where('code', $code)->exists());
+
+        return $code;
+    }
+
+    /** Adresse encodée dans le QR code : le gestionnaire qui scanne arrive sur la page de remise / retour. */
+    public function urlScan(): string
+    {
+        return url('/scan/'.$this->code);
+    }
+
+    /** Une salle = équipement dont la catégorie commence par « Salle » (ex. « Salles », « Salle de réunion »). */
+    public function estSalle(): bool
+    {
+        $nom = mb_strtolower((string) $this->categorie?->nom);
+
+        return str_starts_with($nom, 'salle');
+    }
+
     public function categorie(): BelongsTo
     {
         return $this->belongsTo(Categorie::class);
-    }
-
-    /** Une salle = équipement d'une catégorie dont le nom commence par « Salle » (ex. « Salles »). */
-    public function estSalle(): bool
-    {
-        return str_starts_with(mb_strtolower((string) $this->categorie?->nom), 'salle');
     }
 
     public function reservations(): HasMany
@@ -123,6 +154,7 @@ class Equipement extends Model
         return [
             'id' => $this->id,
             'nom' => $this->nom,
+            'code' => $this->code,
             'description' => $this->description,
             'image_url' => $this->image_url,
             'vignette' => $this->vignette_url,

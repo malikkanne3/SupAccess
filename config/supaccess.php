@@ -8,24 +8,23 @@ return [
     | Pour choisir le vôtre, définissez PORTAIL_ADMIN et PORTAIL_GESTIONNAIRE dans le fichier .env
     | (une longue suite de lettres et de chiffres, sans espaces). Voir : php artisan portails:afficher
     */
-    'portails' => [
-        'admin' => env('PORTAIL_ADMIN'),
-        'gestionnaire' => env('PORTAIL_GESTIONNAIRE'),
-    ],
-
     /*
-    | Double authentification de l'administrateur : code à 6 chiffres envoyé par e-mail après le mot de passe.
-    | Mettre ADMIN_2FA=false dans .env pour la désactiver (ex. si l'envoi d'e-mails ne fonctionne pas encore).
+    | Double authentification des administrateurs : après le mot de passe, un code à 6 chiffres est envoyé par e-mail.
+    | Désactivable avec DOUBLE_AUTH_ADMIN=false dans le .env (déconseillé).
     */
-    'double_auth_admin' => env('ADMIN_2FA', true),
+    'double_authentification_admin' => env('DOUBLE_AUTH_ADMIN', true),
 
     /*
-    | Notifications push (navigateur / téléphone). Clés à générer avec : php artisan push:cles
-    | Sans clés, les notifications push sont désactivées (la cloche et les e-mails continuent de fonctionner).
+    | Notifications push (clés VAPID générées par : php artisan push:cles). Sans clés, le push est simplement désactivé.
     */
     'push' => [
         'public' => env('PUSH_VAPID_PUBLIC_KEY'),
         'private' => env('PUSH_VAPID_PRIVATE_KEY'),
         'sujet' => env('PUSH_VAPID_SUBJECT', 'mailto:admin@supdeco.sn'),
+    ],
+
+    'portails' => [
+        'admin' => env('PORTAIL_ADMIN'),
+        'gestionnaire' => env('PORTAIL_GESTIONNAIRE'),
     ],
 ];

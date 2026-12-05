@@ -16,8 +16,11 @@ class EquipementController extends Controller
     public function index(Request $request)
     {
         $gestion = $request->user()->role === User::GESTIONNAIRE;
+        // Favoris du demandeur (identifiants des équipements), pour le cœur et le filtre « Mes favoris ».
+        $favoris = $gestion ? [] : $request->user()->favoris()->pluck('equipements.id')->all();
 
         $liste = Equipement::with('categorie')
+            ->when(! $gestion && $request->boolean('favoris'), fn ($q) => $q->whereIn('id', $favoris))
             ->when($request->filled('q'), fn ($q) => $q->where('nom', 'like', '%'.$request->q.'%'))
             ->when($request->filled('categorie'), fn ($q) => $q->where('categorie_id', $request->categorie))
             ->orderBy('nom');
@@ -26,12 +29,12 @@ class EquipementController extends Controller
         $equipements = $gestion
             ? $liste->withSum('pannesActives as panne_qty', 'quantite')->get()->map->toCard()
                 ->when($request->filled('etat'), fn ($c) => $c->where('etat', $request->etat))->values()
-            : $liste->get()->map->toPublic()->values();
+            : $liste->get()->map(fn ($e) => $e->toPublic() + ['favori' => in_array($e->id, $favoris)])->values();
 
         return Inertia::render('Equipements/Index', [
             'equipements' => $equipements,
             'categories' => Categorie::orderBy('nom')->get(['id', 'nom']),
-            'filtres' => $gestion ? $request->only('q', 'categorie', 'etat') : $request->only('q', 'categorie'),
+            'filtres' => $gestion ? $request->only('q', 'categorie', 'etat') : $request->only('q', 'categorie', 'favoris'),
         ]);
     }
 
@@ -43,7 +46,7 @@ class EquipementController extends Controller
         // Le demandeur ne voit ni stock, ni état, ni historique d'utilisation : uniquement la fiche publique.
         if (! $gestion) {
             return Inertia::render('Equipements/Show', [
-                'equipement' => $equipement->toPublic(),
+                'equipement' => $equipement->toPublic() + ['favori' => auth()->user()->favoris()->where('equipements.id', $equipement->id)->exists()],
                 'historique' => [],
                 'pannes' => [],
             ]);

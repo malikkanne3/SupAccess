@@ -30,11 +30,15 @@ const resoudre = (id) => router.post(`/pannes/${id}/resoudre`, {}, { preserveScr
         </div>
         <div class="actions">
             <template v-if="role === 'gestionnaire'">
+                <Link :href="`/equipements/${e.id}/etiquette`" class="btn btn-ghost"><Icon name="qr" :size="18" /> Étiquette QR</Link>
                 <button class="btn btn-ghost" @click="panneOuverte = true" :disabled="!saines"><Icon name="alert" :size="18" /> Déclarer une panne</button>
                 <Link :href="`/equipements/${e.id}/modifier`" class="btn btn-ghost"><Icon name="edit" :size="18" /> Modifier</Link>
                 <button class="btn btn-red" @click="supprOuverte = true"><Icon name="trash" :size="18" /> Supprimer</button>
             </template>
-            <Link v-else :href="`/reservations/nouvelle?equipement=${e.id}`" class="btn btn-gold"><Icon name="calendar" :size="18" /> Réserver cet équipement</Link>
+            <template v-else>
+                <button type="button" class="btn btn-ghost" :class="{ 'fav-actif': e.favori }" :aria-pressed="!!e.favori" @click="router.post(`/favoris/${e.id}`, {}, { preserveScroll: true })"><Icon name="heart" :size="18" class="coeur-btn" /> {{ e.favori ? 'Retirer des favoris' : 'Ajouter aux favoris' }}</button>
+                <Link :href="`/reservations/nouvelle?equipement=${e.id}`" class="btn btn-gold"><Icon name="calendar" :size="18" /> Réserver cet équipement</Link>
+            </template>
         </div>
     </div>
 

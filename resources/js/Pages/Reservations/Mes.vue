@@ -112,22 +112,23 @@ const repondre = (r, accepte) => router.post(`/reservations/${r.id}/alternative`
         <div class="small"><span class="muted">Motif :</span> {{ r.motif }}</div>
         <div v-if="r.motif_refus" class="small" style="color: var(--red); margin-top: 4px"><b>Motif communiqué :</b> {{ r.motif_refus }}</div>
         <div v-if="r.statut === 'TERMINEE'" class="small mt-s"><Icon name="return" :size="15" /> Merci de rapporter l'équipement au gestionnaire (fin prévue le {{ fmtDT(r.date_fin) }}).</div>
+        <div v-if="r.remis_at && r.statut !== 'RENDUE'" class="small mt-s" style="color: var(--green)"><b>Matériel remis le {{ fmtDT(r.remis_at) }}.</b> À rapporter avant le {{ fmtDT(r.date_fin) }}.</div>
         <div v-if="r.statut === 'RENDUE'" class="small muted mt-s">Rendu le {{ fmtDT(r.rendu_at) }}.</div>
-        <div v-if="r.statut === 'RENDUE' && r.amende > 0" class="ia REFUSER">
-            <div class="tag"><Icon name="alert" :size="18" /></div>
-            <div><b>Amende : {{ fcfa(r.amende) }}</b><div class="small">{{ r.jours_retard > 0 ? `${r.jours_retard} jour(s) de retard` : '' }}{{ r.jours_retard > 0 && r.etat_retour === 'ABIME' ? ' + ' : '' }}{{ r.etat_retour === 'ABIME' ? 'matériel endommagé' : '' }}. <template v-if="r.amende_payee">Amende payée, merci.</template><template v-else>Rapprochez-vous du gestionnaire pour la régler : tant qu'elle n'est pas payée, vous ne pouvez plus réserver.</template></div></div>
+        <div v-if="r.statut === 'RENDUE' && r.amende > 0" class="ia" :class="r.amende_payee ? 'ACCEPTER' : 'REFUSER'">
+            <div class="tag"><Icon :name="r.amende_payee ? 'check-circle' : 'alert'" :size="18" /></div>
+            <div><b>Amende {{ r.amende_payee ? 'payée' : 'impayée' }} : {{ fcfa(r.amende) }}</b><div class="small">{{ r.jours_retard > 0 ? `${r.jours_retard} jour(s) de retard` : '' }}{{ r.jours_retard > 0 && r.etat_retour === 'ABIME' ? ' + ' : '' }}{{ r.etat_retour === 'ABIME' ? 'matériel endommagé' : '' }}{{ r.amende_payee ? '.' : '. Rapprochez-vous du gestionnaire pour la régler : tant qu\'elle est impayée, vous ne pouvez pas réserver.' }}</div></div>
         </div>
         <div v-if="r.statut === 'TERMINEE' && r.amende_en_cours > 0" class="ia ATTENTION">
             <div class="tag"><Icon name="clock" :size="18" /></div>
             <div><b>Retard en cours : {{ fcfa(r.amende_en_cours) }} d'amende à ce jour</b><div class="small">Le montant augmente à chaque jour de retard. Rapportez le matériel au plus vite.</div></div>
         </div>
-        <div v-if="r.prolongation" class="ia ATTENTION">
+        <div v-if="r.prolongation" class="ia ATTENTION ia-act">
             <div class="tag"><Icon name="clock" :size="18" /></div>
             <div style="flex: 1">
                 <b>Prolongation demandée jusqu'au {{ fmtDT(r.prolongation.nouvelle_fin) }}</b>
                 <div class="small">En attente de la décision du gestionnaire.</div>
             </div>
-            <button class="btn btn-ghost btn-sm" @click="annulerProlongation(r)">Annuler la demande</button>
+            <button class="btn btn-ghost btn-sm ia-btn" @click="annulerProlongation(r)">Annuler la demande</button>
         </div>
 
         <div v-if="r.statut === 'ALTERNATIVE' && r.propose" class="ia ALTERNATIVE">

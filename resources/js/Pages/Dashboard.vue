@@ -149,6 +149,15 @@ const retardTxt = (r) => { const h = Math.max(0, Math.round((Date.now() - new Da
             </div>
 
             <div style="display: grid; gap: 18px; align-content: start">
+                <div v-if="data.favoris.length" v-reveal class="card">
+                    <div class="card-h"><h3><Icon name="heart" :size="18" class="coeur-btn" /> Mes favoris</h3><Link href="/equipements?favoris=1" class="small b see-all">Tout voir <Icon name="right" :size="15" /></Link></div>
+                    <div class="list">
+                        <div v-for="e in data.favoris" :key="e.id" class="row between">
+                            <Link :href="`/equipements/${e.id}`" class="nm"><div class="b"><EquipThumb :photo="e.vignette" :taille="28" />{{ e.nom }}</div><div class="small muted">{{ e.categorie?.nom || 'Sans catégorie' }}</div></Link>
+                            <Link :href="`/reservations/nouvelle?equipement=${e.id}`" class="btn btn-soft btn-sm">Réserver</Link>
+                        </div>
+                    </div>
+                </div>
                 <div v-reveal class="card">
                     <div class="card-h"><h3>Catalogue</h3><Link href="/equipements" class="small b see-all">Tout voir <Icon name="right" :size="15" /></Link></div>
                     <form class="search quick-search" @submit.prevent="chercher"><Icon name="search" :size="18" /><input v-model="q" class="in" placeholder="Rechercher un équipement…" aria-label="Rechercher un équipement" /></form>

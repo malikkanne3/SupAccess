@@ -9,7 +9,7 @@ import FilterChips from '../../Components/FilterChips.vue';
 const props = defineProps({ equipements: Array, categories: Array, filtres: Object });
 const role = usePage().props.auth.user.role;
 const gestion = role === 'gestionnaire'; // stocks, pannes et états : visibles par le gestionnaire uniquement
-const f = reactive({ q: props.filtres.q || '', categorie: props.filtres.categorie || '', etat: props.filtres.etat || '' });
+const f = reactive({ q: props.filtres.q || '', categorie: props.filtres.categorie || '', etat: props.filtres.etat || '', favoris: props.filtres.favoris || '' });
 const tri = ref('nom');
 
 let t;
@@ -21,8 +21,11 @@ watch(f, () => {
     }, 250);
 });
 
-const actifs = computed(() => !!(f.q || f.categorie || f.etat));
-const reinitialiser = () => { f.q = ''; f.categorie = ''; f.etat = ''; };
+const actifs = computed(() => !!(f.q || f.categorie || f.etat || f.favoris));
+const actifsHorsFavoris = computed(() => !!(f.q || f.categorie));
+const reinitialiser = () => { f.q = ''; f.categorie = ''; f.etat = ''; f.favoris = ''; };
+// Favoris : un clic sur le cœur ajoute ou retire l'équipement (la page n'est pas rechargée).
+const basculer = (e) => router.post(`/favoris/${e.id}`, {}, { preserveScroll: true, preserveState: true });
 const ETATS = [{ value: '', label: 'Tous' }, { value: 'DISPO', label: 'Disponibles' }, { value: 'RESERVE', label: 'Réservés' }, { value: 'PANNE', label: 'En panne', alerte: true }];
 
 const ratio = (e) => (e.quantite_totale ? (e.quantite_disponible / e.quantite_totale) * 100 : 0);
@@ -39,7 +42,10 @@ const liste = computed(() => {
     <Head title="Équipements" />
     <div class="ph">
         <div><h1>{{ gestion ? 'Équipements' : 'Catalogue des équipements' }}</h1><p>{{ equipements.length }} équipement(s) dans le catalogue partagé.</p></div>
-        <Link v-if="role === 'gestionnaire'" href="/equipements/creer" class="btn btn-gold"><Icon name="plus" :size="18" /> Nouvel équipement</Link>
+        <div v-if="role === 'gestionnaire'" class="actions">
+            <Link href="/etiquettes" class="btn btn-ghost"><Icon name="qr" :size="18" /> Étiquettes QR</Link>
+            <Link href="/equipements/creer" class="btn btn-gold"><Icon name="plus" :size="18" /> Nouvel équipement</Link>
+        </div>
     </div>
 
     <div class="fbar">
@@ -55,10 +61,14 @@ const liste = computed(() => {
         </select>
     </div>
     <FilterChips v-if="gestion" v-model="f.etat" :options="ETATS" label="Filtrer par état" />
+    <div v-else class="favfilt" role="group" aria-label="Favoris">
+        <button type="button" class="favfilt-btn" :class="{ on: !f.favoris }" @click="f.favoris = ''">Tous les équipements</button>
+        <button type="button" class="favfilt-btn" :class="{ on: f.favoris }" @click="f.favoris = '1'"><Icon name="heart" :size="15" class="coeur-mini" /> Mes favoris</button>
+    </div>
     <div v-if="actifs" class="rcount"><span><b>{{ equipements.length }}</b> résultat(s)</span><button type="button" @click="reinitialiser">Réinitialiser les filtres</button></div>
 
     <div v-if="!equipements.length" class="empty card">
-        <Icon name="box" :size="40" /><b>Aucun équipement ne correspond</b>Modifiez votre recherche ou vos filtres.
+        <Icon :name="f.favoris ? 'heart' : 'box'" :size="40" /><b>{{ f.favoris && !actifsHorsFavoris ? 'Aucun favori pour le moment' : 'Aucun équipement ne correspond' }}</b>{{ f.favoris && !actifsHorsFavoris ? 'Touchez le cœur d\'un équipement pour le retrouver ici.' : 'Modifiez votre recherche ou vos filtres.' }}
         <div v-if="actifs" class="mt-s"><button class="btn btn-soft btn-sm" @click="reinitialiser">Réinitialiser les filtres</button></div>
     </div>
 
@@ -69,6 +79,7 @@ const liste = computed(() => {
                 <template v-if="e.image_url"><img :src="e.image_url" alt="" class="pic-bg" aria-hidden="true" loading="lazy" /><img :src="e.image_url" :alt="e.nom" class="pic-main" loading="lazy" /></template>
                 <Icon v-else name="box" :size="54" />
                 <StatusBadge v-if="gestion" :s="e.etat" />
+                <button v-if="!gestion" type="button" class="fav-btn" :class="{ on: e.favori }" :aria-pressed="!!e.favori" :aria-label="e.favori ? `Retirer ${e.nom} des favoris` : `Ajouter ${e.nom} aux favoris`" @click.stop.prevent="basculer(e)"><Icon name="heart" :size="20" /></button>
             </div>
             <div class="body">
                 <div>

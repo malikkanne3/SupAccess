@@ -5,21 +5,25 @@ use App\Http\Controllers\Admin\ParametreController;
 use App\Http\Controllers\Admin\RapportController;
 use App\Http\Controllers\Admin\UtilisateurController;
 use App\Http\Controllers\AttenteController;
-use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DoubleAuthController;
+use App\Http\Controllers\EtiquetteController;
+use App\Http\Controllers\FavoriController;
+use App\Http\Controllers\ScanController;
+use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CalendrierController;
 use App\Http\Controllers\CategorieController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\EquipementController;
 use App\Http\Controllers\GestionReservationController;
 use App\Http\Controllers\MotDePasseController;
-use App\Http\Controllers\PushController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PanneController;
 use App\Http\Controllers\ProfilController;
 use App\Http\Controllers\ProlongationController;
+use App\Http\Controllers\PushController;
 use App\Http\Controllers\ReservationController;
 use App\Models\User;
+use App\Services\DoubleAuthentification;
 use App\Services\Portails;
 use Illuminate\Support\Facades\Route;
 
@@ -39,11 +43,10 @@ Route::middleware('guest')->group(function () {
     Route::get(Portails::url(User::ADMIN), [AuthController::class, 'showLogin'])->name('login.admin')->defaults('portail', User::ADMIN);
     Route::post(Portails::url(User::ADMIN), [AuthController::class, 'login'])->defaults('portail', User::ADMIN);
 
-    // Administrateur : 2e étape de connexion (code reçu par e-mail)
-    Route::get('/verification', [DoubleAuthController::class, 'formulaire']);
-    Route::post('/verification', [DoubleAuthController::class, 'verifier'])->middleware('throttle:10,1');
-    Route::post('/verification/renvoyer', [DoubleAuthController::class, 'renvoyer'])->middleware('throttle:5,1');
-    Route::post('/verification/annuler', [DoubleAuthController::class, 'annuler']);
+    // Administrateur : 2e étape de connexion (code reçu par e-mail), sur l'adresse secrète du portail
+    Route::get(DoubleAuthentification::url(), [DoubleAuthController::class, 'formulaire']);
+    Route::post(DoubleAuthentification::url(), [DoubleAuthController::class, 'verifier'])->middleware('throttle:10,1');
+    Route::post(DoubleAuthentification::url().'/renvoyer', [DoubleAuthController::class, 'renvoyer'])->middleware('throttle:5,1');
 
     // Mot de passe oublié (tous les rôles) : lien envoyé par e-mail
     Route::get('/mot-de-passe-oublie', [MotDePasseController::class, 'formulaire']);
@@ -64,10 +67,11 @@ Route::middleware(['auth', 'actif', 'session_unique'])->group(function () {
     Route::put('/profil/mot-de-passe', [ProfilController::class, 'motDePasse']);
     Route::get('/notifications', [NotificationController::class, 'index']);
     Route::get('/notifications/live', [NotificationController::class, 'live']);
+    Route::get('/scan/{code}', [ScanController::class, 'show']);
     Route::get('/push/cle', [PushController::class, 'cle']);
     Route::post('/push/abonner', [PushController::class, 'abonner']);
     Route::post('/push/desabonner', [PushController::class, 'desabonner']);
-    Route::post('/push/test', [PushController::class, 'test'])->middleware('throttle:5,1');
+    Route::post('/push/test', [PushController::class, 'test']);
     Route::post('/notifications/tout-lire', [NotificationController::class, 'toutLire']);
     Route::post('/notifications/{notification}/lire', [NotificationController::class, 'lire']);
 
@@ -94,8 +98,11 @@ Route::middleware(['auth', 'actif', 'session_unique'])->group(function () {
         Route::post('/demandes/{reservation}/refuser', [GestionReservationController::class, 'refuser']);
         Route::post('/demandes/{reservation}/alternative', [GestionReservationController::class, 'alternative']);
         Route::post('/demandes/{reservation}/rendu', [GestionReservationController::class, 'rendu']);
-        Route::post('/demandes/{reservation}/amende-payee', [GestionReservationController::class, 'amendePayee']);
         Route::post('/demandes/{reservation}/relancer', [GestionReservationController::class, 'relancer']);
+        Route::post('/demandes/{reservation}/remise', [GestionReservationController::class, 'remise']);
+        Route::post('/demandes/{reservation}/amende-payee', [GestionReservationController::class, 'amendePayee']);
+        Route::get('/etiquettes', [EtiquetteController::class, 'index']);
+        Route::get('/equipements/{equipement}/etiquette', [EtiquetteController::class, 'show'])->whereNumber('equipement');
         Route::post('/prolongations/{prolongation}/accepter', [ProlongationController::class, 'accepter']);
         Route::post('/prolongations/{prolongation}/refuser', [ProlongationController::class, 'refuser']);
     });
@@ -121,6 +128,7 @@ Route::middleware(['auth', 'actif', 'session_unique'])->group(function () {
         Route::post('/reservations/{reservation}/prolongation', [ProlongationController::class, 'store']);
         Route::post('/prolongations/{prolongation}/annuler', [ProlongationController::class, 'annuler']);
         Route::post('/liste-attente', [AttenteController::class, 'store']);
+        Route::post('/favoris/{equipement}', [FavoriController::class, 'basculer'])->whereNumber('equipement');
         Route::delete('/liste-attente/{attente}', [AttenteController::class, 'destroy']);
     });
 

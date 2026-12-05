@@ -37,6 +37,7 @@ class DashboardController extends Controller
             'actives' => $user->reservationsActives()->count(),
             'limite' => $service->limite(),
             'bloque' => $ia->estBloque($user->id),
+            'favoris' => $user->favoris()->with('categorie')->orderBy('nom')->take(6)->get()->map->toPublic()->values(),
             'en_attente' => $compte(Reservation::EN_ATTENTE),
             'acceptees' => $compte(Reservation::ACCEPTEE),
             'total' => $mes->count(),

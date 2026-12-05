@@ -16,6 +16,12 @@ class RolesAccessTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['supaccess.double_authentification_admin' => false]);   // la double authentification a ses propres tests
+    }
+
     private const MDP = 'secret123';
 
     private function user(string $role, bool $actif = true, ?string $email = null): User

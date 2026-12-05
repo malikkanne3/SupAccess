@@ -78,12 +78,12 @@ class AuthController extends Controller
             throw ValidationException::withMessages(['email' => 'Ce compte est désactivé. Contactez la direction.']);
         }
 
-        // Portail administrateur : le mot de passe seul ne connecte pas, un code reçu par e-mail est exigé ensuite.
-        $avecCode = $portail === User::ADMIN && DoubleAuthentification::active();
+        // Administrateur : le mot de passe est d'abord vérifié SANS ouvrir la session ; le code reçu par e-mail la termine.
+        $deuxEtapes = DoubleAuthentification::actif($portail);
         $identifiants = ['email' => $data['email'], 'password' => $data['password'], 'role' => $portail, 'actif' => true];
-        $valides = $avecCode ? Auth::validate($identifiants) : Auth::attempt($identifiants, $request->boolean('remember'));
+        $reussi = $deuxEtapes ? Auth::validate($identifiants) : Auth::attempt($identifiants, $request->boolean('remember'));
 
-        if (! $valides) {
+        if (! $reussi) {
             RateLimiter::hit($cle, 60);
             Journal::noter('connexion_echec', "Connexion refusée sur le portail {$portail} pour l'adresse {$data['email']}.", null, $utilisateur);
             if ($utilisateur && SecuriteConnexion::echec($utilisateur)) {
@@ -93,15 +93,13 @@ class AuthController extends Controller
         }
 
         RateLimiter::clear($cle);
-        if ($avecCode) {
-            if (! DoubleAuthentification::envoyer($utilisateur, $request)) {
-                throw ValidationException::withMessages(['email' => "Impossible d'envoyer le code de vérification pour le moment. Réessayez dans quelques instants."]);
-            }
-            $request->session()->regenerate();
-            $request->session()->put('2fa', ['user_id' => $utilisateur->id]);
 
-            return redirect('/verification');
+        if ($deuxEtapes) {
+            DoubleAuthentification::demarrer($request, $utilisateur, $request->boolean('remember'));
+
+            return redirect(DoubleAuthentification::url());
         }
+
         if ($portail !== User::DEMANDEUR) {
             Cookie::queue('portail', $portail, 60 * 24 * 90);   // retrouver son portail si la session expire
         }

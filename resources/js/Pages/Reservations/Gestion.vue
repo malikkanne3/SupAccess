@@ -45,6 +45,10 @@ async function ouvrirAlternative(r, preselection = '') {
 const envoyerAlt = () => alt.post(`/demandes/${cible.value.id}/alternative`, { preserveScroll: true, onSuccess: () => (mode.value = null) });
 const fermer = () => (mode.value = null);
 
+// Amende payée : confirmation avant d'enregistrer (le demandeur peut alors de nouveau réserver).
+const ouvrirPaiement = (r) => { cible.value = r; mode.value = 'paiement'; };
+const confirmerPaiement = () => router.post(`/demandes/${cible.value.id}/amende-payee`, {}, { preserveScroll: true, onSuccess: () => (mode.value = null) });
+
 const ONGLETS = [['attente', 'En attente'], ['cours', 'En cours'], ['retours', 'Retours'], ['amendes', 'Amendes impayées'], ['prolongations', 'Prolongations'], ['toutes', 'Toutes']];
 
 // Retour du matériel avec son état (bon, abîmé, en panne : une panne est alors créée automatiquement).
@@ -133,7 +137,8 @@ const envoyerRefusProl = () => refus.post(`/prolongations/${cibleP.value.id}/ref
 
             <div v-if="r.impactee" class="banner red mt-s"><Icon name="alert" /><div><b>Réservation impactée par une panne.</b> Le stock ne couvre plus cette demande : annulez-la ou proposez un autre équipement.</div></div>
             <div v-if="r.statut === 'ALTERNATIVE'" class="small mt-s"><Icon name="swap" :size="15" /> Alternative « {{ r.propose?.nom }} » proposée : en attente de la réponse du demandeur.</div>
-            <div v-if="r.statut === 'RENDUE' && r.etat_retour" class="small mt-s"><b>État au retour :</b> {{ ETATS.find((e) => e[0] === r.etat_retour)?.[1] }}<span v-if="r.note_retour"> — {{ r.note_retour }}</span><span v-if="r.amende > 0" style="color: var(--red)"> — Amende : {{ fcfa(r.amende) }}</span><span v-if="r.amende > 0 && r.amende_payee" style="color: var(--green)"> (payée)</span><span v-else-if="r.amende > 0" style="color: var(--red)"> (impayée)</span></div>
+            <div v-if="r.remis_at && r.statut !== 'RENDUE'" class="small mt-s" style="color: var(--green)"><b>Remis au demandeur le {{ fmtDT(r.remis_at) }}</b></div>
+            <div v-if="r.statut === 'RENDUE' && r.etat_retour" class="small mt-s"><b>État au retour :</b> {{ ETATS.find((e) => e[0] === r.etat_retour)?.[1] }}<span v-if="r.note_retour"> — {{ r.note_retour }}</span><span v-if="r.amende > 0 && !r.amende_payee" style="color: var(--red)"> — Amende impayée : {{ fcfa(r.amende) }}</span><span v-else-if="r.amende > 0" style="color: var(--green)"> — Amende payée : {{ fcfa(r.amende) }}</span></div>
             <div v-if="r.statut === 'TERMINEE'" class="small mt-s" style="color: var(--purple)"><b>Non rendu depuis {{ r.retard_heures >= 48 ? Math.round(r.retard_heures / 24) + ' jours' : r.retard_heures + ' h' }}</b> (fin prévue le {{ fmtDT(r.date_fin) }}).</div>
 
             <div v-if="r.ia" class="ia" :class="r.ia.type">
@@ -148,12 +153,11 @@ const envoyerRefusProl = () => refus.post(`/prolongations/${cibleP.value.id}/ref
                     <button class="btn btn-soft btn-sm" @click="ouvrirAlternative(r, r.ia?.alternative_id || '')"><Icon name="swap" :size="15" /> Proposer un autre équipement</button>
                 </template>
                 <template v-if="r.statut === 'ACCEPTEE'">
+                    <button v-if="!r.remis_at" class="btn btn-gold btn-sm" @click="action(r, 'remise')"><Icon name="check" :size="15" /> Remettre au demandeur</button>
                     <button class="btn btn-soft btn-sm" @click="ouvrirAlternative(r)"><Icon name="swap" :size="15" /> Proposer un autre équipement</button>
                     <button class="btn btn-ghost btn-sm" style="color: var(--red)" @click="ouvrirRefus(r)">Annuler la réservation</button>
                 </template>
-                <template v-if="r.statut === 'RENDUE' && r.amende > 0 && !r.amende_payee">
-                    <button class="btn btn-gold btn-sm" @click="action(r, 'amende-payee')"><Icon name="check" :size="15" /> Amende payée ({{ fcfa(r.amende) }})</button>
-                </template>
+                <button v-if="r.statut === 'RENDUE' && r.amende > 0 && !r.amende_payee" class="btn btn-green btn-sm" @click="ouvrirPaiement(r)"><Icon name="check" :size="15" /> Amende payée</button>
                 <template v-if="r.peut_rendre">
                     <button class="btn btn-green btn-sm" @click="ouvrirRendu(r)"><Icon name="return" :size="15" /> Marquer comme rendu</button>
                     <button v-if="r.statut === 'TERMINEE'" class="btn btn-gold btn-sm" @click="action(r, 'relancer')"><Icon name="mail" :size="15" /> Relancer le demandeur</button>
@@ -202,6 +206,11 @@ const envoyerRefusProl = () => refus.post(`/prolongations/${cibleP.value.id}/ref
             <p v-if="rendu.etat === 'EN_PANNE'" class="hint">Une panne sera créée automatiquement : le stock disponible diminue et les réservations impactées vous seront signalées.</p>
             <div class="foot"><button type="button" class="btn btn-ghost" @click="fermer">Annuler</button><button class="btn btn-green" :disabled="rendu.processing">Enregistrer le retour</button></div>
         </form>
+    </Modal>
+
+    <Modal v-if="mode === 'paiement'" titre="Enregistrer le paiement de l'amende" :sous="`${cible.equipement.nom} — ${cible.demandeur}`" @close="fermer">
+        <p>Confirmez-vous que <b>{{ cible.demandeur }}</b> a payé son amende de <b>{{ fcfa(cible.amende) }}</b> ? Le demandeur sera prévenu et pourra de nouveau réserver (s'il n'a pas d'autre amende impayée).</p>
+        <div class="foot"><button type="button" class="btn btn-ghost" @click="fermer">Annuler</button><button type="button" class="btn btn-green" @click="confirmerPaiement">Confirmer le paiement</button></div>
     </Modal>
 
     <Modal v-if="mode === 'prolongation'" titre="Refuser la prolongation" :sous="`${cibleP.equipement} — ${cibleP.demandeur}`" @close="fermer">

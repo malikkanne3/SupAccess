@@ -29,6 +29,26 @@ class RecommendationService
     /** Confiance minimale du modèle pour nuancer une recommandation « Accepter » en « Vigilance ». */
     public const CONFIANCE_MIN = 0.6;
 
+    /** Motifs sans contenu (après normalisation : minuscules, sans accents ni ponctuation) : la demande n'est pas justifiée. */
+    public const MOTIFS_VIDES = [
+        'rien', 'rien du tout', 'aucun', 'aucune', 'aucun motif', 'pas de motif', 'sans motif', 'non', 'nan', 'nn', 'na', 'n a',
+        'null', 'none', 'no', 'test', 'tests', 'azerty', 'qwerty', 'asdf', 'jsp', 'idk', 'bof', 'comme ca', 'juste comme ca',
+        'pour rien', 'pour le fun', 'xxx', 'ras',
+    ];
+
+    /** Le motif saisi par le demandeur ne dit rien (« rien », « aucun », « xxx », ponctuation seule…). */
+    public function motifVide(?string $motif): bool
+    {
+        $m = mb_strtolower(trim((string) $motif));
+        $m = strtr($m, ['à' => 'a', 'â' => 'a', 'ä' => 'a', 'é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e', 'î' => 'i', 'ï' => 'i',
+            'ô' => 'o', 'ö' => 'o', 'ù' => 'u', 'û' => 'u', 'ü' => 'u', 'ç' => 'c', "'" => ' ', '’' => ' ']);
+        $m = trim(preg_replace('/[^a-z0-9]+/', ' ', $m));
+
+        return $m === ''
+            || in_array($m, self::MOTIFS_VIDES, true)
+            || preg_match('/^(.)\1*$/u', str_replace(' ', '', $m)) === 1; // « aaaa », « ... », « 111 »
+    }
+
     /** L'IA décide de désactiver le compte : équipement toujours non rendu, délai dépassé, compte de demandeur encore actif. */
     public function doitDesactiver(Reservation $r): bool
     {
@@ -129,6 +149,14 @@ class RecommendationService
                 'type' => 'REFUSER',
                 'contenu' => 'Ce demandeur a atteint le seuil de blocage : '.$this->retardsRecents($r->user_id).' retard(s) sur les '
                     .$this->fenetreRetardsJours().' derniers jours (seuil : '.$this->seuilBlocage().'). Refus recommandé.',
+                'alternative_id' => null,
+            ];
+        }
+
+        if ($this->motifVide($r->motif)) {
+            return [
+                'type' => 'REFUSER',
+                'contenu' => 'Le motif de la demande (« '.trim((string) $r->motif).' ») ne justifie pas l\'emprunt. Refus recommandé : demandez au demandeur de préciser son besoin.',
                 'alternative_id' => null,
             ];
         }

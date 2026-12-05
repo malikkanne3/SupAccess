@@ -4,102 +4,99 @@ namespace App\Services;
 
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 /**
- * Double authentification de l'administrateur : après l'e-mail et le mot de passe, un code à 6 chiffres
- * est envoyé par e-mail. Il est stocké haché, valable 10 minutes, utilisable une seule fois, 5 essais maximum.
- * Désactivable avec ADMIN_2FA=false dans le fichier .env.
+ * Double authentification des administrateurs : après le bon mot de passe, un code à 6 chiffres est envoyé par e-mail.
+ * Le code n'est jamais stocké en clair (empreinte dans la session), expire en 10 minutes, ne sert qu'une fois,
+ * et 5 essais ratés annulent la tentative.
  */
 final class DoubleAuthentification
 {
-    public const DUREE_MINUTES = 10;
+    public const MINUTES = 10;
     public const MAX_ESSAIS = 5;
-    public const DELAI_RENVOI_SECONDES = 60;
+    public const DELAI_RENVOI = 60;
 
-    public static function active(): bool
+    public static function actif(string $role): bool
     {
-        return (bool) config('supaccess.double_auth_admin', true);
+        return $role === User::ADMIN && (bool) config('supaccess.double_authentification_admin', true);
     }
 
-    /** Génère et envoie un nouveau code. Renvoie false si l'e-mail n'a pas pu partir (le code est alors annulé). */
-    public static function envoyer(User $u, Request $request): bool
+    private static function empreinte(int $id, string $code): string
     {
-        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-        User::whereKey($u->id)->update([
-            'code_2fa' => self::empreinte($u, $code),
-            'code_2fa_expire_at' => now()->addMinutes(self::DUREE_MINUTES),
-            'code_2fa_envoye_at' => now(),
-            'code_2fa_essais' => 0,
+        return hash_hmac('sha256', $id.'|'.$code, (string) config('app.key'));
+    }
+
+    public static function url(): string
+    {
+        return Portails::url(User::ADMIN).'/verification';
+    }
+
+    public static function demarrer(Request $request, User $u, bool $remember): void
+    {
+        $code = (string) random_int(100000, 999999);
+
+        $request->session()->put('double_auth', [
+            'user_id' => $u->id,
+            'hash' => self::empreinte($u->id, $code),
+            'expire' => now()->addMinutes(self::MINUTES)->timestamp,
+            'essais' => 0,
+            'remember' => $remember,
+            'envoye' => now()->timestamp,
         ]);
 
-        $envoye = Notifier::courriel($u, CourrielFactory::codeVerification(
-            $u, $code, self::DUREE_MINUTES, (string) $request->ip(), SecuriteConnexion::appareil((string) $request->userAgent())
-        ));
-        if (! $envoye) {
-            self::effacer($u);
+        Notifier::courriel($u, CourrielFactory::codeConnexion($u, $code, self::MINUTES, SecuriteConnexion::appareil((string) $request->userAgent()), (string) $request->ip()));
+        Journal::noter('double_authentification', 'Code de connexion envoyé par e-mail.', $u, $u);
+    }
 
-            return false;
+    /** @return array<string, mixed>|null */
+    public static function etat(Request $request): ?array
+    {
+        $etat = $request->session()->get('double_auth');
+
+        return is_array($etat) && ($etat['expire'] ?? 0) >= now()->timestamp ? $etat : null;
+    }
+
+    public static function utilisateur(Request $request): ?User
+    {
+        $etat = self::etat($request);
+        $u = $etat ? User::find($etat['user_id']) : null;
+
+        return $u && $u->actif ? $u : null;
+    }
+
+    public static function secondesAvantRenvoi(Request $request): int
+    {
+        $etat = self::etat($request);
+
+        return $etat ? max(0, self::DELAI_RENVOI - (now()->timestamp - (int) $etat['envoye'])) : 0;
+    }
+
+    /** Vérifie le code saisi. Renvoie l'administrateur ; sinon lève une erreur de validation sur le champ « code ». */
+    public static function verifier(Request $request, string $saisi): User
+    {
+        $u = self::utilisateur($request);
+        if (! $u) {
+            $request->session()->forget('double_auth');
+            throw ValidationException::withMessages(['code' => 'Ce code a expiré. Reconnectez-vous pour en recevoir un nouveau.']);
         }
-        Journal::noter('code_2fa_envoye', 'Code de vérification envoyé par e-mail à l\'administrateur.', $u, $u);
 
-        return true;
-    }
+        $etat = self::etat($request);
+        $saisi = preg_replace('/\D/', '', $saisi) ?? '';
 
-    /** @return 'ok'|'incorrect'|'expire'|'trop_essais' */
-    public static function verifier(User $u, string $code): string
-    {
-        $u = $u->fresh();
-        if (! $u->code_2fa || ! $u->code_2fa_expire_at || $u->code_2fa_expire_at->isPast()) {
-            self::effacer($u);
+        if (! hash_equals($etat['hash'], self::empreinte($u->id, $saisi))) {
+            $etat['essais'] = (int) $etat['essais'] + 1;
+            Journal::noter('connexion_echec', 'Code de double authentification incorrect.', null, $u);
 
-            return 'expire';
-        }
-        if (hash_equals($u->code_2fa, self::empreinte($u, $code))) {
-            self::effacer($u);
-
-            return 'ok';
+            if ($etat['essais'] >= self::MAX_ESSAIS) {
+                $request->session()->forget('double_auth');
+                throw ValidationException::withMessages(['code' => 'Trop d\'essais incorrects : reconnectez-vous pour recevoir un nouveau code.']);
+            }
+            $request->session()->put('double_auth', $etat);
+            $reste = self::MAX_ESSAIS - $etat['essais'];
+            throw ValidationException::withMessages(['code' => "Code incorrect. Il vous reste {$reste} essai(s)."]);
         }
 
-        $essais = (int) $u->code_2fa_essais + 1;
-        if ($essais >= self::MAX_ESSAIS) {
-            self::effacer($u);
-            Journal::noter('code_2fa_echec', 'Code de vérification erroné saisi '.self::MAX_ESSAIS.' fois : code annulé.', $u, $u);
-
-            return 'trop_essais';
-        }
-        User::whereKey($u->id)->update(['code_2fa_essais' => $essais]);
-        Journal::noter('code_2fa_echec', 'Code de vérification incorrect saisi.', $u, $u);
-
-        return 'incorrect';
-    }
-
-    public static function essaisRestants(User $u): int
-    {
-        return max(0, self::MAX_ESSAIS - (int) $u->fresh()->code_2fa_essais);
-    }
-
-    public static function secondesAvantRenvoi(User $u): int
-    {
-        $envoye = $u->fresh()->code_2fa_envoye_at;
-
-        return $envoye ? max(0, self::DELAI_RENVOI_SECONDES - (now()->timestamp - $envoye->timestamp)) : 0;
-    }
-
-    public static function effacer(User $u): void
-    {
-        User::whereKey($u->id)->update(['code_2fa' => null, 'code_2fa_expire_at' => null, 'code_2fa_essais' => 0]);
-    }
-
-    /** j***@supdeco.sn : on n'affiche pas l'adresse complète sur la page du code. */
-    public static function masquer(string $email): string
-    {
-        [$nom, $domaine] = array_pad(explode('@', $email, 2), 2, '');
-
-        return mb_substr($nom, 0, 1).'***@'.$domaine;
-    }
-
-    private static function empreinte(User $u, string $code): string
-    {
-        return hash_hmac('sha256', $u->id.'|'.$code, (string) config('app.key'));
+        return $u;
     }
 }
