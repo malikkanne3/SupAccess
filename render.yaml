@@ -1,0 +1,67 @@
+# Blueprint Render : une application Laravel (Docker) + une base PostgreSQL.
+# Render > New > Blueprint > choisir le dépôt GitHub SupAccess.
+databases:
+  - name: supaccess-db
+    plan: free            # la base gratuite de Render expire au bout de 30 jours : passer à un plan payant pour la garder
+    databaseName: supaccess
+    user: supaccess
+
+services:
+  - type: web
+    name: supaccess
+    runtime: docker
+    plan: free            # gratuit : se met en veille sans visite, pas de disque persistant (photos perdues à chaque déploiement)
+    healthCheckPath: /up
+    envVars:
+      - key: APP_NAME
+        value: SupAccess
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        sync: false        # php artisan key:generate --show
+      - key: APP_URL
+        sync: false        # https://supaccess.onrender.com (l'adresse donnée par Render)
+      - key: APP_LOCALE
+        value: fr
+      - key: DB_CONNECTION
+        value: pgsql
+      - key: DB_URL
+        fromDatabase:
+          name: supaccess-db
+          property: connectionString
+      - key: LOG_CHANNEL
+        value: stderr
+      - key: SESSION_DRIVER
+        value: database
+      - key: SESSION_SECURE_COOKIE
+        value: "true"
+      - key: CACHE_STORE
+        value: database
+      - key: QUEUE_CONNECTION
+        value: sync
+      - key: ML_SERVICE_URL
+        value: ""          # vide = règles seules (le service Python n'est pas déployé)
+      - key: MAIL_MAILER
+        value: brevo-api
+      - key: BREVO_API_KEY
+        sync: false        # clé API Brevo (SMTP et API > Clés API)
+      - key: MAIL_FROM_ADDRESS
+        sync: false
+      - key: MAIL_FROM_NAME
+        value: SupAccess
+      - key: PUSH_VAPID_PUBLIC_KEY
+        sync: false
+      - key: PUSH_VAPID_PRIVATE_KEY
+        sync: false
+      - key: PUSH_VAPID_SUBJECT
+        sync: false
+      - key: RUN_SEED_ADMIN
+        value: "true"
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_NAME
+        value: Direction SUPDECO

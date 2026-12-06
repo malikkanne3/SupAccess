@@ -725,6 +725,35 @@ class CourrielFactory
         ];
     }
 
+    /** L'administration a réinitialisé le mot de passe : soit par un lien (\$lien), soit par un mot de passe provisoire remis de vive voix. */
+    public static function motDePasseReinitialiseParAdmin(User $u, User $admin, ?string $lien, int $minutes): array
+    {
+        $contenu = [
+            'objet' => 'Votre mot de passe SupAccess a été réinitialisé',
+            'preheader' => $lien ? 'Choisissez un nouveau mot de passe : ce lien expire dans '.$minutes.' minutes.' : 'Un mot de passe provisoire vous a été communiqué.',
+            'etiquette' => 'Mot de passe',
+            'titre' => 'Votre mot de passe a été réinitialisé',
+            'badge' => ['texte' => 'Action de l\'administration', 'ton' => 'amber'],
+            'alerte' => ['ton' => 'amber', 'titre' => 'Ce n\'était pas prévu ?', 'texte' => 'Si vous n\'avez rien demandé, signalez-le à l\'administration de SUPDECO.'],
+        ];
+
+        if ($lien) {
+            $contenu['intro'] = [
+                'Bonjour '.self::prenom($u).', l\'administration ('.$admin->name.') a réinitialisé votre mot de passe SupAccess. Vous avez été déconnecté de vos appareils.',
+                'Choisissez un nouveau mot de passe avec le bouton ci-dessous (lien valable '.$minutes.' minutes, utilisable une seule fois).',
+            ];
+            $contenu['cta'] = ['texte' => 'Choisir mon mot de passe', 'url' => $lien];
+        } else {
+            $contenu['intro'] = [
+                'Bonjour '.self::prenom($u).', l\'administration ('.$admin->name.') a défini un mot de passe provisoire pour votre compte SupAccess. Il vous a été communiqué directement ; pour votre sécurité, il ne figure pas dans ce message.',
+                'Connectez-vous avec ce mot de passe, puis changez-le depuis votre profil.',
+            ];
+            $contenu['cta'] = ['texte' => 'Me connecter', 'url' => url(User::urlConnexion($u->role))];
+        }
+
+        return $contenu;
+    }
+
     public static function motDePasseOublie(User $u, string $lien, int $minutes): array
     {
         return [

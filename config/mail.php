@@ -53,6 +53,11 @@ return [
             'transport' => 'ses',
         ],
 
+        // Brevo par clé API (HTTPS) : évite les ports SMTP, parfois bloqués par l'hébergeur.
+        'brevo-api' => [
+            'transport' => 'brevo-api',
+        ],
+
         'postmark' => [
             'transport' => 'postmark',
             // 'message_stream_id' => env('POSTMARK_MESSAGE_STREAM_ID'),

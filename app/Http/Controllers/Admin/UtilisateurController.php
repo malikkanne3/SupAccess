@@ -16,6 +16,7 @@ use App\Services\SecuriteConnexion;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -26,8 +27,8 @@ class UtilisateurController extends Controller
     {
         $admin = $request->user();
         $users = User::withCount(['reservations', 'reservations as non_rendus' => fn ($q) => $q->where('statut', Reservation::TERMINEE)])
-            ->when($request->filled('q'), fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', '%'.$request->q.'%')
-                ->orWhere('email', 'like', '%'.$request->q.'%')->orWhere('service', 'like', '%'.$request->q.'%')))
+            ->when($request->filled('q'), fn ($q) => $q->where(fn ($w) => $w->whereLike('name', '%'.$request->q.'%')
+                ->orWhereLike('email', '%'.$request->q.'%')->orWhereLike('service', '%'.$request->q.'%')))
             ->when($request->filled('role'), fn ($q) => $q->where('role', $request->role))
             ->when($request->statut === 'actif', fn ($q) => $q->where('actif', true))
             ->when($request->statut === 'inactif', fn ($q) => $q->where('actif', false))
@@ -121,6 +122,62 @@ class UtilisateurController extends Controller
         Journal::noter('compte_debloque', "Compte débloqué par l'administration : {$user->name} ({$user->email}).", $user);
 
         return back()->with('success', "Compte de {$user->name} débloqué.");
+    }
+
+    /**
+     * Réinitialisation du mot de passe d'un compte par l'administration :
+     *  - « lien »       : un e-mail permet à la personne de choisir elle-même son nouveau mot de passe (le plus sûr) ;
+     *  - « provisoire » : l'admin définit un mot de passe qu'il communique directement (il ne part jamais par e-mail).
+     * Dans les deux cas : sessions ouvertes fermées, compte débloqué, action inscrite au journal.
+     * Un autre admin n'est concerné que si l'on est son créateur (même règle que la suppression).
+     */
+    public function reinitialiserMotDePasse(Request $request, User $user)
+    {
+        $admin = $request->user();
+
+        if ($user->id === $admin->id) {
+            return back()->with('error', 'Pour changer votre propre mot de passe, utilisez votre profil.');
+        }
+        if ($user->role === User::ADMIN && (int) $user->created_by !== $admin->id) {
+            return back()->with('error', "Vous ne pouvez réinitialiser le mot de passe d'un autre administrateur que si vous avez créé son compte. Il peut utiliser « Mot de passe oublié » sur son portail.");
+        }
+        if (! $user->actif) {
+            return back()->with('error', "Ce compte est désactivé : réactivez-le avant de réinitialiser son mot de passe.");
+        }
+
+        $data = $request->validate([
+            'mode' => ['required', Rule::in(['lien', 'provisoire'])],
+            'password' => ['nullable', 'required_if:mode,provisoire', 'string', 'min:8'],
+        ], [
+            'password.required_if' => 'Saisissez le mot de passe provisoire (ou utilisez « Générer »).',
+            'password.min' => 'Le mot de passe provisoire doit contenir au moins 8 caractères.',
+        ]);
+
+        if ($data['mode'] === 'lien') {
+            $jeton = Password::broker()->createToken($user);
+            $lien = url('/reinitialiser-mot-de-passe/'.$jeton).'?email='.urlencode($user->email);
+            $minutes = (int) config('auth.passwords.'.config('auth.defaults.passwords').'.expire', 60);
+            $envoye = Notifier::courriel($user, CourrielFactory::motDePasseReinitialiseParAdmin($user, $admin, $lien, $minutes));
+
+            User::whereKey($user->id)->update(['session_token' => Str::random(40)]);   // ferme les sessions ouvertes
+            Journal::noter('mdp_reinitialise_admin', "Lien de réinitialisation envoyé à {$user->name} ({$user->email}) par {$admin->name}.", $user);
+
+            return $envoye
+                ? back()->with('success', "Un e-mail avec un lien de réinitialisation a été envoyé à {$user->name}.")
+                : back()->with('error', "L'e-mail n'a pas pu être envoyé à {$user->name}. Utilisez plutôt un mot de passe provisoire.");
+        }
+
+        $user->forceFill(['password' => Hash::make($data['password'])]);
+        $user->setRememberToken(Str::random(60));
+        $user->save();
+        SecuriteConnexion::debloquer($user);
+        User::whereKey($user->id)->update(['session_token' => Str::random(40)]);   // ferme les sessions ouvertes
+        DB::table('password_reset_tokens')->where('email', $user->email)->delete();
+
+        Journal::noter('mdp_reinitialise_admin', "Mot de passe provisoire défini pour {$user->name} ({$user->email}) par {$admin->name}.", $user);
+        Notifier::courriel($user, CourrielFactory::motDePasseReinitialiseParAdmin($user, $admin, null, 0));
+
+        return back()->with('success', "Mot de passe provisoire enregistré pour {$user->name}. Communiquez-le-lui directement : il ne s'affichera plus.");
     }
 
     /**

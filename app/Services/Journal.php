@@ -21,6 +21,7 @@ final class Journal
         'deconnexion' => 'Déconnexion',
         'mdp_oublie' => 'Mot de passe oublié',
         'mdp_reinitialise' => 'Mot de passe réinitialisé',
+        'mdp_reinitialise_admin' => 'Mot de passe réinitialisé par l\'administration',
         'compte_cree' => 'Compte créé',
         'role_modifie' => 'Rôle modifié',
         'compte_desactive' => 'Compte désactivé',

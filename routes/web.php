@@ -139,6 +139,7 @@ Route::middleware(['auth', 'actif', 'session_unique'])->group(function () {
         Route::put('/utilisateurs/{user}', [UtilisateurController::class, 'update']);
         Route::delete('/utilisateurs/{user}', [UtilisateurController::class, 'destroy']);
         Route::post('/utilisateurs/{user}/debloquer', [UtilisateurController::class, 'debloquer']);
+        Route::post('/utilisateurs/{user}/mot-de-passe', [UtilisateurController::class, 'reinitialiserMotDePasse']);
         Route::get('/journal', [JournalController::class, 'index']);
         Route::get('/rapports', [RapportController::class, 'index']);
         Route::get('/rapports/export', [RapportController::class, 'export']);

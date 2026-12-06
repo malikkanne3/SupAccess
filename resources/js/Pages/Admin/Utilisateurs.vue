@@ -40,6 +40,13 @@ const chipRole = { demandeur: '', gestionnaire: 'green', admin: 'purple' };
 // Compte bloqué après 5 échecs de connexion : déblocage manuel (sinon, il se débloque en réinitialisant le mot de passe).
 const debloquer = (u) => router.post(`/admin/utilisateurs/${u.id}/debloquer`, {}, { preserveScroll: true });
 
+// Réinitialisation du mot de passe par l'admin : lien envoyé par e-mail, ou mot de passe provisoire remis de vive voix.
+const aReinit = ref(null);
+const reinit = useForm({ mode: 'lien', password: '' });
+const ouvrirReinit = (u) => { reinit.reset(); reinit.clearErrors(); aReinit.value = u; };
+const genererReinit = () => { reinit.mode = 'provisoire'; reinit.password = Math.random().toString(36).slice(2, 7) + Math.random().toString(36).slice(2, 7).toUpperCase() + '#7'; };
+const envoyerReinit = () => reinit.post(`/admin/utilisateurs/${aReinit.value.id}/mot-de-passe`, { preserveScroll: true, onSuccess: () => { aReinit.value = null; reinit.reset(); } });
+
 // Suppression d'un compte (avec confirmation) : gestionnaires et demandeurs, ou un admin créé par soi-même.
 const aSupprimer = ref(null);
 const suppression = ref(false);
@@ -101,6 +108,7 @@ const desactiver = () => { maj(aDesactiver.value, { actif: false }); aDesactiver
                         <div v-if="u.id !== moi" class="row wrap" style="gap: 8px">
                             <button class="btn btn-sm" :class="u.actif ? 'btn-ghost' : 'btn-green'" @click="u.actif ? (aDesactiver = u) : maj(u, { actif: true })">{{ u.actif ? 'Désactiver' : 'Réactiver' }}</button>
                             <button v-if="u.bloque" class="btn btn-sm btn-gold" @click="debloquer(u)">Débloquer</button>
+                            <button v-if="u.actif" class="btn btn-sm btn-ghost" @click="ouvrirReinit(u)">Mot de passe</button>
                             <button v-if="u.peut_supprimer" class="btn btn-sm btn-red" :aria-label="`Supprimer le compte de ${u.name}`" @click="aSupprimer = u"><Icon name="trash" :size="15" /> Supprimer</button>
                             <span v-else class="chip gray" title="Vous ne pouvez supprimer un compte administrateur que si vous l'avez créé vous-même.">Suppression réservée au créateur</span>
                         </div>
@@ -121,6 +129,25 @@ const desactiver = () => { maj(aDesactiver.value, { actif: false }); aDesactiver
     <Modal v-if="aDesactiver" titre="Désactiver ce compte ?" :sous="aDesactiver.name" @close="aDesactiver = null">
         <p>{{ aDesactiver.name }} ne pourra plus se connecter ni réserver. <b>Un e-mail l'informera</b> de la désactivation. Son historique est conservé et vous pourrez le réactiver à tout moment.</p>
         <div class="foot"><button class="btn btn-ghost" @click="aDesactiver = null">Annuler</button><button class="btn btn-red" @click="desactiver">Désactiver le compte</button></div>
+    </Modal>
+
+    <Modal v-if="aReinit" titre="Réinitialiser le mot de passe" :sous="aReinit.name + ' — ' + aReinit.email" @close="aReinit = null">
+        <form @submit.prevent="envoyerReinit" novalidate>
+            <label class="row" style="gap: 10px; align-items: flex-start; margin-bottom: 12px; cursor: pointer">
+                <input v-model="reinit.mode" type="radio" value="lien" style="margin-top: 4px" />
+                <span><b>Envoyer un lien par e-mail</b> (recommandé)<br /><span class="small">{{ aReinit.name }} choisit lui-même son nouveau mot de passe. Vous ne connaissez jamais son mot de passe.</span></span>
+            </label>
+            <label class="row" style="gap: 10px; align-items: flex-start; margin-bottom: 12px; cursor: pointer">
+                <input v-model="reinit.mode" type="radio" value="provisoire" style="margin-top: 4px" />
+                <span><b>Définir un mot de passe provisoire</b><br /><span class="small">À communiquer directement à la personne (il n'est pas envoyé par e-mail).</span></span>
+            </label>
+            <div v-if="reinit.mode === 'provisoire'" class="fld">
+                <div class="row"><input v-model="reinit.password" class="in" :class="{ bad: reinit.errors.password }" placeholder="8 caractères minimum" /><button type="button" class="btn btn-ghost" @click="genererReinit">Générer</button></div>
+                <div v-if="reinit.errors.password" class="err">{{ reinit.errors.password }}</div>
+            </div>
+            <p class="small" style="margin: 0 0 4px">Ses sessions ouvertes seront fermées, son compte débloqué s'il l'était, et l'action sera inscrite au journal.</p>
+            <div class="foot"><button type="button" class="btn btn-ghost" @click="aReinit = null">Annuler</button><button class="btn" :disabled="reinit.processing">{{ reinit.mode === 'lien' ? 'Envoyer le lien' : 'Enregistrer le mot de passe' }}</button></div>
+        </form>
     </Modal>
 
     <Modal v-if="aSupprimer" titre="Supprimer ce compte ?" :sous="aSupprimer.name" @close="aSupprimer = null">
