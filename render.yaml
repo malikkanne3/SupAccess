@@ -57,8 +57,16 @@ services:
         sync: false
       - key: PUSH_VAPID_SUBJECT
         sync: false
+      - key: PORTAIL_ADMIN
+        sync: false        # segment secret de l'adresse admin : une suite de lettres/chiffres de ton choix (ex. admin7k2x9qmw4)
+      - key: PORTAIL_GESTIONNAIRE
+        sync: false        # idem pour le gestionnaire (ex. gest3p8vn5ztr)
+      - key: RUN_SEED_DEMO
+        value: "true"      # présentation : comptes et équipements de démonstration. Mettre "false" ensuite.
+      - key: DEMO_PASSWORD
+        sync: false        # mot de passe des comptes de démonstration (admin, gestionnaire, demandeurs)
       - key: RUN_SEED_ADMIN
-        value: "true"
+        value: "false"     # alternative en vrai usage : "true" avec ADMIN_EMAIL et ADMIN_PASSWORD
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD

@@ -23,6 +23,16 @@ return [
         'sujet' => env('PUSH_VAPID_SUBJECT', 'mailto:admin@supdeco.sn'),
     ],
 
+    /* Mot de passe des comptes de démonstration (DatabaseSeeder). Obligatoire en production. */
+    'demo_password' => env('DEMO_PASSWORD'),
+
+    /* Premier administrateur créé en production (voir database/seeders/AdminInitialSeeder.php). */
+    'admin_initial' => [
+        'email' => env('ADMIN_EMAIL'),
+        'password' => env('ADMIN_PASSWORD'),
+        'nom' => env('ADMIN_NAME', 'Direction SUPDECO'),
+    ],
+
     'portails' => [
         'admin' => env('PORTAIL_ADMIN'),
         'gestionnaire' => env('PORTAIL_GESTIONNAIRE'),

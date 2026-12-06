@@ -16,11 +16,27 @@ class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
+        // Peut être relancé sans danger (redéploiement) : rien n'est recréé si des comptes existent déjà.
+        if (User::count() > 0) {
+            $this->command?->warn('Des comptes existent déjà : données de démonstration non recréées.');
+
+            return;
+        }
+
+        // Mot de passe des comptes de démonstration : DEMO_PASSWORD. En local, « Password123 » par défaut ;
+        // en production, sans DEMO_PASSWORD, rien n'est créé (jamais de mot de passe connu de tous en ligne).
+        $motDePasse = config('supaccess.demo_password') ?: (app()->environment('production') ? null : 'Password123');
+        if (! $motDePasse) {
+            $this->command?->warn('DEMO_PASSWORD est requis en production : comptes de démonstration non créés.');
+
+            return;
+        }
+
         Parametre::definir(Parametre::LIMITE_RESERVATIONS, 2);
         Parametre::definir(Parametre::DUREE_MAX_JOURS, 7);
 
-        /* Comptes de démonstration (mot de passe : Password123) */
-        $mdp = Hash::make('Password123');
+        /* Comptes de démonstration (mot de passe : DEMO_PASSWORD) */
+        $mdp = Hash::make($motDePasse);
         $admin = User::create(['name' => 'Direction SUPDECO', 'email' => 'admin8202@gmail.com', 'password' => $mdp, 'role' => 'admin', 'service' => 'Direction']);
         $gest = User::create(['name' => 'gestionnaire', 'email' => 'gestionnaire472@gmail.com', 'password' => $mdp, 'role' => 'gestionnaire', 'service' => 'Service logistique']);
         $awa = User::create(['name' => 'demandeur', 'email' => 'demandeur64@gmail.com', 'password' => $mdp, 'role' => 'demandeur', 'service' => 'Licence 3 Génie Logiciel']);
