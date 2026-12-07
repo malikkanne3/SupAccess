@@ -9,7 +9,8 @@ chown -R www-data:www-data storage bootstrap/cache
 
 artisan() { runuser -u www-data -- php artisan "$@"; }
 
-artisan storage:link --force || true
+# Lien public/storage -> storage/app/public (créé en root : le dossier public n'est pas modifiable par www-data)
+ln -sfn /var/www/html/storage/app/public /var/www/html/public/storage
 artisan config:cache
 artisan route:cache
 artisan view:cache

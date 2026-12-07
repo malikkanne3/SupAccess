@@ -33,6 +33,7 @@ COPY --from=assets /app/public/build ./public/build
 RUN composer dump-autoload --no-dev --optimize \
     && cp docker/000-default.conf /etc/apache2/sites-available/000-default.conf \
     && cp docker/ports.conf /etc/apache2/ports.conf \
+    && cp docker/uploads.ini /usr/local/etc/php/conf.d/uploads.ini \
     && sed -i 's/\r$//' docker/start.sh \
     && chmod +x docker/start.sh \
     && mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs storage/app/public bootstrap/cache \
